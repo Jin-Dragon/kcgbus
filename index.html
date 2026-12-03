@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>WONDER Linx</title>
-  <link rel="stylesheet" href="./styles.css?v=counted-stop-map">
+  <link rel="stylesheet" href="./styles.css?v=public-facility-addresses">
 </head>
 <body>
   <div class="app-shell">
@@ -219,6 +219,58 @@
             <button id="cancel-observation-area-button" class="secondary-button" type="button" disabled>그리기 취소</button>
           </div>
           <div id="observation-area-list" class="observation-area-list"></div>
+        </div>
+      </div>
+
+      <div id="public-facilities-panel" class="section tool-panel is-collapsed" data-collapsible="true">
+        <div class="tool-panel-head">
+          <div>
+            <h3 class="tool-panel-title">서울시 공공시설</h3>
+          </div>
+          <button class="tool-panel-toggle" type="button" aria-expanded="false" aria-controls="public-facilities-controls">열기</button>
+        </div>
+        <div id="public-facilities-controls" class="tool-panel-body">
+          <label class="field public-facility-district" for="public-facilities-district">
+            <span>자치구</span>
+            <select id="public-facilities-district" disabled>
+              <option>강남구</option>
+              <option>강동구</option>
+              <option>강북구</option>
+              <option>강서구</option>
+              <option>관악구</option>
+              <option>광진구</option>
+              <option>구로구</option>
+              <option>금천구</option>
+              <option>노원구</option>
+              <option>도봉구</option>
+              <option selected>동대문구</option>
+              <option>동작구</option>
+              <option>마포구</option>
+              <option>서대문구</option>
+              <option>서초구</option>
+              <option>성동구</option>
+              <option>성북구</option>
+              <option>송파구</option>
+              <option>양천구</option>
+              <option>영등포구</option>
+              <option>용산구</option>
+              <option>은평구</option>
+              <option>종로구</option>
+              <option>중구</option>
+              <option>중랑구</option>
+            </select>
+          </label>
+          <fieldset class="public-facility-types">
+            <legend>지도에 표시할 시설</legend>
+            <label><input type="checkbox" data-facility-type="library" disabled><span class="public-facility-symbol" data-type="library" aria-hidden="true">도</span><span>도서관</span><span class="public-facility-count" data-facility-count="library"></span></label>
+            <label><input type="checkbox" data-facility-type="sports" disabled><span class="public-facility-symbol" data-type="sports" aria-hidden="true">체</span><span>체육시설</span><span class="public-facility-count" data-facility-count="sports"></span></label>
+            <label><input type="checkbox" data-facility-type="culture" disabled><span class="public-facility-symbol" data-type="culture" aria-hidden="true">문</span><span>문화시설</span><span class="public-facility-count" data-facility-count="culture"></span></label>
+            <label><input type="checkbox" data-facility-type="welfare" disabled><span class="public-facility-symbol" data-type="welfare" aria-hidden="true">복</span><span>복지시설</span><span class="public-facility-count" data-facility-count="welfare"></span></label>
+          </fieldset>
+          <div class="public-facility-actions">
+            <button id="public-facilities-focus" class="secondary-button" type="button" disabled>시설 위치로</button>
+            <p id="public-facilities-status" class="public-facility-status" role="status"></p>
+          </div>
         </div>
       </div>
 
@@ -454,6 +506,7 @@
 
   <script src="./config.js?v=20260310b"></script>
   <script src="./population-grid.js?v=stop-evidence"></script>
-  <script src="./app.js?v=counted-stop-map"></script>
+  <script src="./public-facilities.js?v=4"></script>
+  <script src="./app.js?v=dongdaemun-public-shuttle"></script>
 </body>
 </html>

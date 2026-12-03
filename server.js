@@ -3,6 +3,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { createSeoulStopRidership, parseNearbyQuery } = require("./seoul-stop-ridership");
+const { createSeoulPublicFacilities } = require("./seoul-public-facilities");
 
 const PORT = 8080;
 const HOST = "0.0.0.0";
@@ -10,6 +11,7 @@ const ROOT = __dirname;
 const EXPORTS_DIR = path.join(ROOT, "exports");
 const TEMP_EXPORTS_DIR = path.join(os.tmpdir(), "kml-kakao-map-autosaves");
 const seoulStopRidership = createSeoulStopRidership();
+const seoulPublicFacilities = createSeoulPublicFacilities();
 const DEBUG_RENAME_LOG = path.join(ROOT, "rename-debug.log");
 const LOCAL_SERVER_ENV_PATH = path.join(ROOT, "server.local.env");
 const RIDERSHIP_STORE_PATH = path.join(EXPORTS_DIR, "stop-ridership.json");
@@ -17,7 +19,7 @@ const LOCAL_SERVER_ENV = readLocalServerEnv(LOCAL_SERVER_ENV_PATH);
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY || LOCAL_SERVER_ENV.OPENAI_API_KEY || "";
 const OPENAI_MODEL = process.env.OPENAI_MODEL || "gpt-5.4";
 const KAKAO_MOBILITY_REST_API_KEY = process.env.KAKAO_MOBILITY_REST_API_KEY || LOCAL_SERVER_ENV.KAKAO_MOBILITY_REST_API_KEY || "";
-const SERVER_BUILD_TAG = "2026-11-25-route-validation";
+const SERVER_BUILD_TAG = "2026-12-03-public-facilities";
 const DEFAULT_STOP_DWELL_SECONDS = 26;
 const MAX_SIMULATION_ROUTE_ATTEMPTS = 6;
 const SIMULATION_ROUTE_CORRIDOR_METERS = 120;
@@ -1115,6 +1117,22 @@ http
     }
 
     const requestUrl = new URL(req.url || "/", `http://${host || `localhost:${PORT}`}`);
+    if (req.method === "GET" && requestUrl.pathname === "/api/public-facilities") {
+      const type = requestUrl.searchParams.get("type");
+      const district = requestUrl.searchParams.get("district") ?? undefined;
+      if (!seoulPublicFacilities.supports(type)) {
+        sendJson(res, 400, { error: "표시할 공공시설 유형을 선택하세요." });
+        return;
+      }
+      if (district !== undefined && !seoulPublicFacilities.supportsDistrict(district)) {
+        sendJson(res, 400, { error: "서울시 자치구를 선택하세요." });
+        return;
+      }
+      seoulPublicFacilities.get(type, district)
+        .then((result) => sendJson(res, 200, result))
+        .catch((error) => sendJson(res, 503, { error: error.message }));
+      return;
+    }
     if (req.method === "GET" && requestUrl.pathname === "/api/stop-ridership/nearby") {
       const query = parseNearbyQuery(requestUrl.searchParams);
       if (!query) {

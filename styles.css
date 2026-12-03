@@ -542,6 +542,89 @@ h1::before {
   background: #fcfdff;
 }
 
+.public-facility-district {
+  margin-bottom: 10px;
+}
+
+.public-facility-types {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.public-facility-types legend {
+  padding: 0 0 6px;
+  color: #52647a;
+  font-size: 12px;
+}
+
+.public-facility-types label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 26px;
+  cursor: pointer;
+}
+
+.public-facility-types input { margin: 0; }
+.public-facility-count { margin-left: auto; color: #52647a; font-size: 12px; }
+
+.public-facility-symbol {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  color: #fff;
+  background: var(--facility-color);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.public-facility-symbol[data-type="library"] { --facility-color: #275c97; }
+.public-facility-symbol[data-type="sports"] { --facility-color: #226c50; }
+.public-facility-symbol[data-type="culture"] { --facility-color: #845186; }
+.public-facility-symbol[data-type="welfare"] { --facility-color: #9d4b24; }
+.public-facility-symbol[data-type="mixed"] { --facility-color: #455568; }
+
+.public-facility-marker {
+  box-sizing: border-box;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 2px solid #fff;
+  box-shadow: 0 1px 3px #263b4b50;
+  transform: translateX(var(--facility-offset, 0));
+  cursor: pointer;
+}
+
+.public-facility-actions { margin-top: 8px; }
+.public-facility-status { margin: 6px 0 0; color: #52647a; font-size: 12px; }
+.public-facility-status:empty { display: none; }
+
+.public-facility-info {
+  width: min(220px, 60vw);
+  padding: 10px 14px 10px 10px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.public-facility-info p { margin: 4px 0; }
+.public-facility-info a { color: #245b9b; }
+.public-facility-info.is-group {
+  max-height: min(290px, 45vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.public-facility-info.is-group h4 { margin: 10px 0 3px; font-size: 12px; }
+.public-facility-info.is-group ul { margin: 0 0 3px; padding-left: 16px; }
+.public-facility-info.is-group li + li { margin-top: 3px; }
+
 .population-grid-body,
 .population-grid-settings,
 .population-grid-analysis {

@@ -11988,6 +11988,7 @@
     mapSearchInfoWindow = new window.kakao.maps.InfoWindow({ removable: false });
     mapReady = true;
     populationGridLayer?.attachMap(map, window.kakao.maps);
+    window.createWonderLinxPublicFacilities?.(map, window.kakao.maps);
     window.kakao.maps.event.addListener(map, "click", handleMapClick);
     window.kakao.maps.event.addListener(map, "rightclick", handleMapRightClick);
     window.kakao.maps.event.addListener(map, "mousemove", handleRoadviewPointerMove);
@@ -16898,6 +16899,31 @@
     );
   }
 
+  async function openLinkedDongdaemunRoute() {
+    if (new URLSearchParams(window.location.search).get("route") !== "dongdaemun-public-shuttle") return;
+
+    const fileName = "동대문구_공공시설_신규순환노선.kml";
+    const existingPath = () => uploadedPaths.find((item) => item.fileName === fileName);
+    try {
+      if (!existingPath()) {
+        const response = await fetch("./data/dongdaemun-public-shuttle.kml");
+        if (!response.ok) throw new Error();
+        await handleFiles([new File([await response.blob()], fileName, { type: "application/vnd.google-earth.kml+xml" })]);
+      }
+      const route = existingPath();
+      if (!route) throw new Error();
+      routeSettings[route.routeName] = { ...getRouteSetting(route.routeName), visible: true };
+      saveRouteSettings();
+      selectRouteFromList(route.routeName);
+      const bounds = new window.kakao.maps.LatLngBounds();
+      route.coordinates.forEach(({ lat, lng }) => bounds.extend(new window.kakao.maps.LatLng(lat, lng)));
+      map.setBounds(bounds, 48, 48, 48, 48);
+      setStatus("동대문구 공공시설 신규 순환노선을 열었습니다.", false);
+    } catch {
+      setStatus("공유된 동대문구 신규 순환노선을 불러오지 못했습니다.", true);
+    }
+  }
+
   function handleKeydown(event) {
     if (routeGroupDialogEl?.open) {
       return;
@@ -17375,6 +17401,7 @@
         setStatus("이전 작업 상태를 복원했습니다.", false);
       }
       setStatus("준비되었습니다. 노선을 선택하고 정류장과 경로를 관리하세요.", false);
+      await openLinkedDongdaemunRoute();
     } catch (error) {
       setStatus(error.message, true);
     }
