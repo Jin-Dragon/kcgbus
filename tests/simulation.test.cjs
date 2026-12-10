@@ -256,31 +256,80 @@ test('an excessive Kakao detour is replaced by a valid route using a nearby arri
   assert.equal(requests[1].get('departure_time'), requests[0].get('departure_time'));
 });
 
-test('an invalid API result and implausible geometries are never used as a route total', async () => {
+test('a usable Kakao detour keeps the time, geometry and warning throughout the report', async () => {
   let attempts = 0;
-  const rejected = await runRouteValidationServer(async () => {
+  const detour = [point(0, 0), point(0, 500), point(1000, 500), point(1000, 0)];
+  const prediction = await runRouteValidationServer(async () => {
     attempts += 1;
-    return attempts === 1 ? simulateServerResponse(0, [], 1)
-      : simulateServerResponse(1100, [point(0, 0), point(0, 500), point(1000, 500), point(1000, 0)]);
+    if (attempts === 1) return simulateServerResponse(0, [], 1);
+    return simulateServerResponse(attempts === 2 ? 1100 : 1200, detour);
   });
   assert.equal(attempts, 6);
-  assert.equal(rejected.validation.status, 'review');
-  assert.match(rejected.validation.reason, /그린 경로에서/);
-  assert.equal(rejected.driveSeconds, undefined);
+  assert.equal(prediction.attempts, 6);
+  assert.equal(prediction.validation.status, 'review');
+  assert.match(prediction.validation.reason, /그린 경로에서/);
+  assert.equal(prediction.driveSeconds, 120);
+  assert.equal(prediction.distanceMeters, 1100);
 
   const route = { name: '확인 노선', points: [point(0, 0, 'A'), point(1000, 0, 'B')], paths: [] };
   const app = contextFor(route);
   const departureTime = '202609080700';
+  const chunk = loadRouteValidationServer().buildSimulationChunkPayload(route.points, 1, prediction);
   const report = app.buildRouteTimeSimulationReport({ routes: [{
     routeName: route.name, stopCount: 2, segmentCount: 1,
-    simulations: [{ label: '07:00', departureTime, driveSeconds: 120, distanceMeters: 1000,
-      chunks: [{ chunkIndex: 1, stops: route.points, validation: rejected.validation }] }],
-  }] }, { pathMode: 'kakao' });
-  assert.equal(report.rows[0].totalSeconds, null);
-  assert.equal(report.rows[0].distanceMeters, null);
-  assert.equal(report.rows[0].stopTimeline.length, 0);
-  assert.match(app.buildRouteTimeSimulationRowsHtml(report.routes[0]), /<strong>확인 필요<\/strong>/);
-  assert.match(app.buildRouteTimeSimulationExcelWorkbook(report), /확인 필요/);
+    simulations: [{ label: '07:00', departureTime, driveSeconds: 120, distanceMeters: 1100, chunks: [chunk] }],
+  }] }, { pathMode: 'kakao', stopDwellSeconds: 5, busDelayPercent: 10 });
+  const row = report.rows[0];
+  assert.equal(row.totalSeconds, 137);
+  assert.equal(row.distanceMeters, 1100);
+  assert.equal(row.stopTimeline.at(-1).elapsedSeconds, 137);
+  const table = app.buildRouteTimeSimulationRowsHtml(report.routes[0]);
+  assert.match(table, /<td>2분 0초<\/td>/);
+  assert.match(table, /<strong>2분 17초<\/strong>/);
+  assert.match(table, /확인 필요 · 구간 1/);
+  assert.match(table, /정류장별 시간/);
+  assert.match(app.buildRouteTimeSimulationResultsWindowHtml(report), /경로유도점을 조정하세요/);
+  const workbook = app.buildRouteTimeSimulationExcelWorkbook(report);
+  assert.match(workbook, /2분 17초/);
+  assert.match(workbook, /구간 1: 확인 필요/);
+  const log = app.buildRouteTimeSimulationLogText(row);
+  assert.match(log, /총 운행시간: 2분 17초/);
+  assert.match(log, /- drive: 2분 0초/);
+  app.latestRouteTimeSimulationReport = report;
+  const [section] = app.getRouteTimeSimulationMapWindowPayload(report.id, route.name, departureTime).sections;
+  assert.equal(section.analysisCoordinates, chunk.coordinates);
+  assert.equal(section.analysisSummary, '2분 0초 / 1.10km');
+  assert.match(section.validationMessage, /확인 필요/);
+
+  row.chunks[0] = { ...chunk, driveSeconds: 100, distanceMeters: 1000, validation: { status: 'accepted' } };
+  app.recomputeSimulationDurations(row);
+  assert.equal(row.totalSeconds, 115);
+  assert.equal(row.needsReview, false);
+});
+
+test('missing Kakao predictions never produce a zero or partial route total', async () => {
+  const server = loadRouteValidationServer(async () => simulateServerResponse(0, [], 1));
+  const start = point(0, 0, 'A');
+  const end = point(1000, 0, 'B');
+  const stops = [start, end].map(stop => ({ ...stop, candidateCoordinates: [stop] }));
+  const missing = await server.requestKakaoFutureDirectionsSafe(stops, '202609080700');
+  const chunk = server.buildSimulationChunkPayload(stops, 1, missing);
+  assert.equal(chunk.driveSeconds, null);
+  assert.equal(chunk.distanceMeters, null);
+  const route = { name: '응답 누락', points: stops, paths: [] };
+  const app = contextFor(route);
+  const report = app.buildRouteTimeSimulationReport({ routes: [{
+    routeName: route.name, stopCount: 2, segmentCount: 1,
+    simulations: [{ label: '07:00', departureTime: '202609080700', driveSeconds: null, distanceMeters: null, chunks: [chunk] }],
+  }] }, { pathMode: 'kakao', stopDwellSeconds: 5, busDelayPercent: 0 });
+  const row = report.rows[0];
+  assert.equal(row.totalSeconds, null);
+  assert.equal(row.distanceMeters, null);
+  assert.equal(row.stopTimeline.length, 0);
+  const table = app.buildRouteTimeSimulationRowsHtml(report.routes[0]);
+  assert.match(table, /<strong>시간 산출 불가<\/strong>/);
+  assert.match(table, /확인 필요 · 구간 1/);
+  assert.doesNotMatch(table, /data-route-detail-toggle/);
 });
 
 test('far stops, incompatible order, and empty geometry fail explicitly', () => {

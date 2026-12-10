@@ -1471,6 +1471,10 @@ h1::before {
   background: #f4f7fb;
 }
 
+.route-time-inline-modal-body iframe[hidden] {
+  display: none;
+}
+
 .modal-head {
   display: flex;
   align-items: center;

@@ -138,6 +138,7 @@
   const routeTimeInlineModalEl = document.getElementById("route-time-inline-modal");
   const routeTimeInlineModalTitleEl = document.getElementById("route-time-inline-modal-title");
   const routeTimeInlineModalBodyEl = document.getElementById("route-time-inline-modal-body");
+  const routeTimeInlineModalBackEl = document.getElementById("route-time-inline-modal-back");
   const routeTimeInlineModalCloseEl = document.getElementById("route-time-inline-modal-close");
   const mapWrapEl = document.querySelector(".map-wrap");
   const mapSearchPanelEl = document.getElementById("map-search-panel");
@@ -282,10 +283,12 @@
   let undoHistory = [];
   let isRestoringUndo = false;
   let ridershipResultsWindowRef = null;
-  let routeTimeResultsWindowRef = null;
+  let routeTimeConsoleWindowRef = null;
+  let routeTimeConsoleReportId = null;
   let routeTimeSettingsWindowRef = null;
   let routeTimeInlineWindowMode = "";
   let routeTimeInlineFrameEl = null;
+  let routeTimeInlineConsoleFrameEl = null;
 
   function setStatus(message, isError) {
     statusEl.textContent = message;
@@ -4298,10 +4301,10 @@
 
   function normalizeRouteTimeSimulationOptions(value = {}) {
     const current = value && typeof value === "object" ? value : {};
-    const requestedPathMode = String(current.pathMode || ROUTE_TIME_SIMULATION_PATH_MODE_DRAWN).trim().toLowerCase();
-    const pathMode = requestedPathMode === ROUTE_TIME_SIMULATION_PATH_MODE_KAKAO
-      ? ROUTE_TIME_SIMULATION_PATH_MODE_KAKAO
-      : ROUTE_TIME_SIMULATION_PATH_MODE_DRAWN;
+    const requestedPathMode = String(current.pathMode || "").trim().toLowerCase();
+    const pathMode = requestedPathMode === ROUTE_TIME_SIMULATION_PATH_MODE_DRAWN
+      ? ROUTE_TIME_SIMULATION_PATH_MODE_DRAWN
+      : ROUTE_TIME_SIMULATION_PATH_MODE_KAKAO;
     const startHour = Number.isFinite(Number(current.startHour))
       ? Math.min(23, Math.max(0, Math.round(Number(current.startHour))))
       : 6;
@@ -4497,7 +4500,6 @@
   }
 
   function buildRouteTimeSimulationSettingsWindowHtml(groupKey, groupLabel, routeItems, defaults) {
-    const isDrawnPathMode = defaults.pathMode !== ROUTE_TIME_SIMULATION_PATH_MODE_KAKAO;
     const defaultStopDwellSeconds = normalizeStopDwellSeconds(defaults.stopDwellSeconds);
     const stopDwellInputValue = defaultStopDwellSeconds === RESEARCH_BASE_DWELL_SECONDS ? "" : String(defaultStopDwellSeconds);
     const routeItemsHtml = routeItems.map((item) => `
@@ -4527,8 +4529,8 @@
     p { margin:0; color:var(--muted); }
     .grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
     label.field { display:grid; gap:6px; font-weight:600; }
-    input[type="number"], select { width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:10px; font:inherit; background:#fff; color:var(--text); }
-    .readonly { padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:#f8fbff; color:var(--muted); }
+    input[type="number"], input[readonly] { width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:10px; font:inherit; background:#fff; color:var(--text); }
+    input[readonly] { background:#f8fbff; }
     .route-actions { display:flex; gap:10px; flex-wrap:wrap; margin-bottom:12px; }
     .route-items { display:grid; gap:10px; max-height:360px; overflow:auto; padding-right:4px; }
     .route-item { display:flex; align-items:flex-start; gap:10px; padding:12px 14px; border:1px solid var(--line); border-radius:14px; background:#fcfdff; }
@@ -4550,7 +4552,7 @@
   <div class="wrap">
     <div class="card">
       <h1>${escapeHtml(groupLabel)} 운행시간 시뮬레이션</h1>
-      <p>${isDrawnPathMode ? "사용자가 그린 KML 경로를 그대로 유지하고, 선형 거리와 권역 평균 버스속도를 기준으로 시간대별 예상 주행시간을 계산합니다." : "선택한 노선을 정류장 기준 청크로 나눠 카카오 길찾기 API의 미래 운행 정보로 시간대별 예상 주행시간을 계산합니다."}</p>
+      <p>카카오 미래 길찾기로 시간대별 예상 주행시간을 계산합니다.</p>
     </div>
     <form id="route-time-simulation-form" class="card">
       <div class="card" style="padding:0; border:none; box-shadow:none; background:transparent;">
@@ -4579,10 +4581,7 @@
       </div>
       <div class="grid" style="margin-top:14px;">
         <label class="field">경로 적용 방식
-          <select name="pathMode">
-            <option value="drawn"${isDrawnPathMode ? " selected" : ""}>내가 그린 경로 고정</option>
-            <option value="kakao"${isDrawnPathMode ? "" : " selected"}>카카오 미래 길찾기 경로</option>
-          </select>
+          <input type="text" value="카카오 미래 길찾기 경로" readonly>
         </label>
         <label class="field">버스지체보정률(%)
           <input name="busDelayPercent" type="number" min="0" max="30" step="0.5" value="${escapeHtml(String(defaults.busDelayPercent ?? DEFAULT_BUS_DELAY_PERCENT))}">
@@ -4598,7 +4597,6 @@
         <button class="primary" type="submit">시뮬레이션 실행</button>
         <button type="button" id="close-window-button">닫기</button>
       </div>
-      <div class="note">내가 그린 경로 고정은 KML 선형을 지도와 계산에 그대로 사용합니다. 이 모드에서는 카카오가 다른 도로로 재탐색하지 않으며, 시간은 권역 평균 버스속도와 지체보정률을 적용해 추정합니다. 카카오 미래 길찾기 경로를 선택하면 기존처럼 정류장 기준으로 경로를 재탐색합니다.</div>
       <div id="route-time-log" class="log-box"></div>
     </form>
   </div>
@@ -4660,7 +4658,7 @@
         .map((checkbox) => checkbox.value);
       const options = {
         selectedRouteNames,
-        pathMode: String(data.get("pathMode") || "drawn"),
+        pathMode: ${JSON.stringify(ROUTE_TIME_SIMULATION_PATH_MODE_KAKAO)},
         selectedDate: String(data.get("selectedDate") || ""),
         startHour: Number(data.get("startHour")),
         endHour: Number(data.get("endHour")),
@@ -5663,14 +5661,20 @@
     };
   }
 
+  function hasSimulationChunkEstimate(chunk) {
+    return Number.isFinite(chunk.driveSeconds) && Number.isFinite(chunk.distanceMeters);
+  }
+
   function hydrateSimulationStopTimeline(simulation) {
-    simulation.needsReview = simulation.chunks?.some(chunk => chunk.validation?.status === "review") === true;
-    const timeline = simulation.needsReview ? { segments: [], sections: [], visibleStopCount: 0 } : buildSimulationStopTimeline(simulation);
-    if (simulation.needsReview) {
+    const chunks = simulation.chunks || [];
+    simulation.needsReview = chunks.some(chunk => chunk.validation?.status === "review");
+    const hasCompleteEstimate = chunks.length > 0 && chunks.every(hasSimulationChunkEstimate);
+    if (!hasCompleteEstimate) {
       simulation.driveSeconds = null;
       simulation.totalSeconds = null;
       simulation.distanceMeters = null;
     }
+    const timeline = hasCompleteEstimate ? buildSimulationStopTimeline(simulation) : { segments: [], sections: [], visibleStopCount: 0 };
     simulation.stopTimeline = timeline.segments;
     simulation.chunkTimeProfiles = timeline.sections;
     simulation.visibleStopCount = timeline.visibleStopCount;
@@ -6039,22 +6043,23 @@
         : Number(row.researchProfile?.kakaoDriveSeconds || 0);
       const dwellSeconds = Number(row.dwellSecondsTotal || 0);
       const busDelaySeconds = Number(row.researchProfile?.busDelaySeconds || 0);
-      const totalSeconds = Number(row.totalSeconds || 0);
+      const totalSeconds = row.totalSeconds;
+      const hasEstimate = Number.isFinite(totalSeconds);
       summaryRows.push([
         row.routeName,
         row.timeLabel,
         row.departureTime,
         Number(row.stopCount || 0),
         Number(row.segmentCount || 0),
-        row.needsReview ? "" : Number((baseDriveSeconds / 60).toFixed(1)),
-        row.needsReview ? "" : formatSimulationDurationLabel(baseDriveSeconds),
+        hasEstimate ? Number((baseDriveSeconds / 60).toFixed(1)) : "",
+        hasEstimate ? formatSimulationDurationLabel(baseDriveSeconds) : "",
         Number((dwellSeconds / 60).toFixed(1)),
         formatSimulationDurationLabel(dwellSeconds),
-        row.needsReview ? "" : Number((busDelaySeconds / 60).toFixed(1)),
-        row.needsReview ? "" : formatSimulationDurationLabel(busDelaySeconds),
-        row.needsReview ? "" : Number((totalSeconds / 60).toFixed(1)),
-        row.needsReview ? "확인 필요" : formatSimulationDurationLabel(totalSeconds),
-        row.needsReview ? "" : Number((Number(row.distanceMeters || 0) / 1000).toFixed(2)),
+        hasEstimate ? Number((busDelaySeconds / 60).toFixed(1)) : "",
+        hasEstimate ? formatSimulationDurationLabel(busDelaySeconds) : "",
+        hasEstimate ? Number((totalSeconds / 60).toFixed(1)) : "",
+        hasEstimate ? formatSimulationDurationLabel(totalSeconds) : "시간 산출 불가",
+        hasEstimate ? Number((row.distanceMeters / 1000).toFixed(2)) : "",
         [...(row.pathWarnings || []), ...getSimulationValidationMessages(row)].join("\n"),
         Number(row.researchProfile?.baseDwellSeconds ?? normalizeStopDwellSeconds(report.options?.stopDwellSeconds)),
       ]);
@@ -6141,7 +6146,10 @@
 
   function formatSimulationChunkValidation(chunk) {
     const validation = chunk?.validation;
-    if (validation?.status === "review") return `확인 필요 · ${validation.reason}`;
+    if (validation?.status === "review") {
+      const label = hasSimulationChunkEstimate(chunk) ? "확인 필요" : "예측값 없음";
+      return `${label} · ${validation.reason}`;
+    }
     const offsets = [
       validation?.originOffsetMeters ? `출발 좌표 ${validation.originOffsetMeters}m 진행 방향으로` : "",
       validation?.destinationOffsetMeters ? `도착 좌표 ${validation.destinationOffsetMeters}m 앞당김` : "",
@@ -6161,17 +6169,25 @@
       const baseDriveSeconds = item.researchProfile?.pathMode === ROUTE_TIME_SIMULATION_PATH_MODE_DRAWN
         ? Number(item.researchProfile?.drawnPathDriveSeconds || 0)
         : Number(item.researchProfile?.kakaoDriveSeconds || 0);
+      const hasEstimate = Number.isFinite(item.totalSeconds);
+      const reviewSections = (item.chunks || []).filter(chunk => chunk.validation?.status === "review");
+      const reviewLabel = reviewSections.length
+        ? `확인 필요 · 구간 ${reviewSections.map(chunk => chunk.chunkIndex).join(", ")}`
+        : "";
+      const reviewDetails = reviewSections.map(chunk => `구간 ${chunk.chunkIndex} · ${chunk.validation.reason}`).join("\n");
       return `
       <tr class="simulation-row">
         <td>${escapeHtml(item.label)}</td>
         <td>${escapeHtml(item.departureTime)}</td>
-        <td>${item.needsReview ? "-" : escapeHtml(formatSimulationDurationLabel(baseDriveSeconds))}</td>
+        <td>${hasEstimate ? escapeHtml(formatSimulationDurationLabel(baseDriveSeconds)) : "-"}</td>
         <td>${escapeHtml(formatSimulationDurationLabel(item.dwellSecondsTotal))}</td>
-        <td>${item.needsReview ? "-" : escapeHtml(formatSimulationDurationLabel(item.researchProfile?.busDelaySeconds || 0))}</td>
-        <td><strong>${item.needsReview ? "확인 필요" : escapeHtml(formatSimulationDurationLabel(item.totalSeconds))}</strong></td>
-        <td>${item.needsReview ? "-" : `${escapeHtml((Number(item.distanceMeters || 0) / 1000).toFixed(2))}km`}</td>
+        <td>${hasEstimate ? escapeHtml(formatSimulationDurationLabel(item.researchProfile?.busDelaySeconds || 0)) : "-"}</td>
+        <td><strong>${hasEstimate ? escapeHtml(formatSimulationDurationLabel(item.totalSeconds)) : "시간 산출 불가"}</strong>
+          ${reviewLabel ? `<span class="simulation-review" title="${escapeHtml(reviewDetails)}">${escapeHtml(reviewLabel)}</span>` : ""}
+        </td>
+        <td>${hasEstimate ? `${escapeHtml((item.distanceMeters / 1000).toFixed(2))}km` : "-"}</td>
         <td style="white-space:nowrap;display:flex;gap:8px;flex-wrap:wrap;">
-          ${item.needsReview ? "" : `<button type="button" data-route-detail-toggle="${escapeHtml(route.routeName)}" data-route-time="${escapeHtml(item.departureTime)}">정류장별 시간</button>`}
+          ${hasEstimate ? `<button type="button" data-route-detail-toggle="${escapeHtml(route.routeName)}" data-route-time="${escapeHtml(item.departureTime)}">정류장별 시간</button>` : ""}
           <button type="button" data-route-map="${escapeHtml(route.routeName)}" data-route-time="${escapeHtml(item.departureTime)}">경로보기</button>
           <button type="button" data-route-log="${escapeHtml(route.routeName)}" data-route-time="${escapeHtml(item.departureTime)}">계산로그</button>
         </td>
@@ -6191,7 +6207,8 @@
     }
     const research = simulation.researchProfile || {};
     const baseDwellSeconds = normalizeStopDwellSeconds(research.baseDwellSeconds);
-    const durationLabel = seconds => simulation.needsReview ? "확인 필요" : formatSimulationDurationLabel(seconds);
+    const hasEstimate = Number.isFinite(simulation.totalSeconds);
+    const durationLabel = seconds => hasEstimate ? formatSimulationDurationLabel(seconds) : "시간 산출 불가";
     const lines = [
       `노선: ${simulation.routeName || "-"}`,
       `시간대: ${simulation.timeLabel || "-"}`,
@@ -6201,7 +6218,8 @@
       `총 주행시간: ${durationLabel(simulation.driveSeconds)}`,
       `총 정차 보정: ${formatSimulationDurationLabel(simulation.dwellSecondsTotal || 0)}`,
       `총 운행시간: ${durationLabel(simulation.totalSeconds)}`,
-      `총 거리: ${simulation.needsReview ? "확인 필요" : `${(Number(simulation.distanceMeters || 0) / 1000).toFixed(2)}km`}`,
+      `총 거리: ${hasEstimate ? `${(simulation.distanceMeters / 1000).toFixed(2)}km` : "-"}`,
+      ...(simulation.needsReview && hasEstimate ? ["경로 확인 필요 · 예상 시간에 검증을 통과하지 못한 카카오 경로가 포함되어 있습니다. 경로보기에서 원본과 비교하고 경로유도점을 보정하세요."] : []),
       "",
       "[연구 기반 적용값]",
       `경로 기준: ${research.pathMode === ROUTE_TIME_SIMULATION_PATH_MODE_KAKAO ? "카카오 미래 길찾기 경로" : "사용자 KML 그린 경로 고정"}`,
@@ -6225,6 +6243,7 @@
     (simulation.pathWarnings || []).forEach(warning => lines.push(`경로 확인: ${warning}`));
     (simulation.chunks || []).forEach((chunk, index) => {
       const validation = formatSimulationChunkValidation(chunk);
+      const hasChunkEstimate = hasSimulationChunkEstimate(chunk);
       const stopLines = (chunk.stops || []).map((stop, stopIndex) => (
         `  ${stopIndex + 1}. ${stop.name || "-"}${stop.isSimulationCorrection ? " [보정포인트]" : (stop.isVirtual ? " [가상]" : "")}`
         + ` / 원본=(${Number((Number.isFinite(stop.originalLng) ? stop.originalLng : stop.lng) || 0).toFixed(7)}, ${Number((Number.isFinite(stop.originalLat) ? stop.originalLat : stop.lat) || 0).toFixed(7)})`
@@ -6241,8 +6260,8 @@
         `- waypoints: ${chunk.waypointsParam || "-"}`,
         `- attempts: ${chunk.attempts || 0}`,
         `- sections: ${chunk.sectionCount || 0}`,
-        `- drive: ${chunk.validation?.status === "review" ? "확인 필요" : formatSimulationDurationLabel(chunk.driveSeconds || 0)}`,
-        `- distance: ${chunk.validation?.status === "review" ? "확인 필요" : `${(Number(chunk.distanceMeters || 0) / 1000).toFixed(2)}km`}`,
+        `- drive: ${hasChunkEstimate ? formatSimulationDurationLabel(chunk.driveSeconds) : "예측값 없음"}`,
+        `- distance: ${hasChunkEstimate ? `${(chunk.distanceMeters / 1000).toFixed(2)}km` : "-"}`,
         `- 최종 요청 순서:`,
         ...((chunk.stops || []).map((stop, orderIndex) => {
           const pointType = stop.isSimulationCorrection ? "강제포인트" : (stop.isVirtual ? "가상포인트" : "정류장");
@@ -6340,6 +6359,7 @@
     .table-wrap { max-height:320px; overflow:auto; border:1px solid var(--line); border-radius:14px; margin-top:12px; }
     .note { color:var(--muted); font-size:12px; }
     .simulation-row { background:#fff; }
+    .simulation-review { display:block; margin-top:4px; color:#92400e; font-size:12px; font-weight:600; }
     .timeline-detail-row td { background:#f8fbff; }
     .timeline-inline { padding:12px 14px; border:1px solid var(--line); border-radius:12px; background:#fff; font-weight:600; line-height:1.7; }
     .timeline-grid { display:grid; gap:10px; margin-top:12px; }
@@ -6367,10 +6387,14 @@
     </div>
     <div class="card">
       <div class="actions">
+        <button type="button" id="back-to-simulation-console"><span aria-hidden="true">←</span> 실행 콘솔로 돌아가기</button>
         <button class="primary" type="button" id="download-simulation-csv-button">엑셀 다운로드</button>
         <button type="button" id="close-window-button">닫기</button>
       </div>
+      <p class="note" id="simulation-console-unavailable" role="status" hidden>이전 실행 콘솔이 닫혀 있습니다.</p>
       <p class="note" style="margin-top:12px;">${isDrawnPathMode ? "결과는 사용자가 그린 KML 선형의 정류장 구간별 거리에 권역 평균 버스속도와 버스지체보정률을 적용한 값입니다." : "결과는 카카오 미래 길찾기 주행시간에 버스지체보정률을 적용한 값입니다."} 정류장별 기본 대기시간 ${escapeHtml(String(baseDwellSeconds))}초에 승객 비중 가중치를 적용하며, 마지막 정류장과 경로유도점은 정차보정에서 제외합니다.</p>
+      ${report.rows.some(row => row.needsReview && Number.isFinite(row.totalSeconds)) ? `
+      <p class="simulation-review">확인 필요가 표시된 시간에는 검증을 통과하지 못한 카카오 경로의 주행시간이 포함됩니다. 경로보기에서 해당 구간을 원본과 비교하고 경로유도점을 조정하세요.</p>` : ""}
     </div>
     ${excludedRoutes.length ? `
     <section class="card">
@@ -6381,6 +6405,16 @@
   </div>
   <script>
     const hostWindow = window.opener || window.parent;
+    const isInline = Boolean(window.frameElement);
+    const backButton = document.getElementById("back-to-simulation-console");
+    if (backButton) backButton.hidden = isInline;
+    backButton?.addEventListener("click", () => {
+      if (hostWindow?.__wonderLinxRouteTime?.showConsole(${JSON.stringify(report.id)})) {
+        if (!isInline) window.close();
+      } else {
+        document.getElementById("simulation-console-unavailable").hidden = false;
+      }
+    });
     document.getElementById("download-simulation-csv-button")?.addEventListener("click", () => {
       if (hostWindow?.__wonderLinxRouteTime) {
         hostWindow.__wonderLinxRouteTime.download(${JSON.stringify(report.id)});
@@ -6437,10 +6471,13 @@
     }
     routeTimeInlineModalEl?.classList.add("is-hidden");
     routeTimeInlineModalEl?.setAttribute("aria-hidden", "true");
+    if (routeTimeInlineModalBackEl) routeTimeInlineModalBackEl.hidden = true;
     routeTimeSettingsWindowRef = null;
-    routeTimeResultsWindowRef = null;
+    routeTimeConsoleWindowRef = null;
+    routeTimeConsoleReportId = null;
     routeTimeInlineWindowMode = "";
     routeTimeInlineFrameEl = null;
+    routeTimeInlineConsoleFrameEl = null;
   }
 
   function openRouteTimeInlineWindow(html, title, mode = "generic") {
@@ -6451,11 +6488,20 @@
     frame.title = title;
     frame.setAttribute("aria-label", title);
     routeTimeInlineModalTitleEl && (routeTimeInlineModalTitleEl.textContent = title);
-    routeTimeInlineModalBodyEl.replaceChildren(frame);
+    if (routeTimeInlineConsoleFrameEl && mode !== "settings" && mode !== "console") {
+      // Keep the execution console connected so its log and result button survive navigation.
+      routeTimeInlineConsoleFrameEl.hidden = true;
+      if (routeTimeInlineFrameEl !== routeTimeInlineConsoleFrameEl) routeTimeInlineFrameEl?.remove();
+      routeTimeInlineModalBodyEl.append(frame);
+    } else {
+      routeTimeInlineModalBodyEl.replaceChildren(frame);
+      routeTimeInlineConsoleFrameEl = mode === "console" ? frame : null;
+    }
     routeTimeInlineFrameEl = frame;
     routeTimeInlineModalEl.classList.remove("is-hidden");
     routeTimeInlineModalEl.setAttribute("aria-hidden", "false");
     routeTimeInlineWindowMode = String(mode || "generic");
+    if (routeTimeInlineModalBackEl) routeTimeInlineModalBackEl.hidden = mode !== "results";
     frame.srcdoc = String(html || "").replace(/\bwindow\.opener\b/g, "window.parent");
     return frame.contentWindow;
   }
@@ -6497,7 +6543,7 @@
     }
     let attempts = 0;
     const waitForConsoleApi = () => {
-      const consoleWindow = routeTimeResultsWindowRef;
+      const consoleWindow = routeTimeConsoleWindowRef;
       if (consoleWindow && typeof consoleWindow.__setSimulationConsoleState === "function") {
         run();
         return;
@@ -6513,39 +6559,36 @@
   }
 
   function startRouteTimeSimulationFromSettings(groupKey, options) {
-    const normalizedOptions = normalizeRouteTimeSimulationOptions(options);
-    const selectedRouteNames = Array.isArray(normalizedOptions.selectedRouteNames)
-      ? normalizedOptions.selectedRouteNames
-      : [];
+    const normalizedOptions = normalizeRouteTimeSimulationOptions({ ...options, pathMode: ROUTE_TIME_SIMULATION_PATH_MODE_KAKAO });
+    const { selectedRouteNames } = normalizedOptions;
     const estimatedSlotCount = Math.max(1, buildSimulationDepartureSlots(normalizedOptions).length);
     const pendingHtml = buildRouteTimeSimulationPendingWindowHtml({
       routeCount: selectedRouteNames.length,
       timeSlotCount: estimatedSlotCount,
-      requestCount: normalizedOptions.pathMode === ROUTE_TIME_SIMULATION_PATH_MODE_DRAWN
-        ? 0
-        : selectedRouteNames.length * estimatedSlotCount,
+      requestCount: selectedRouteNames.length * estimatedSlotCount,
       activeLabel: "실행 요청 접수",
       statusText: "시뮬레이션 세션을 초기화하는 중입니다.",
       progress: 6,
     });
-    const resultsWindow = routeTimeInlineWindowMode
+    const consoleWindow = routeTimeInlineWindowMode
       ? null
       : openRouteTimePopupWindow(
         pendingHtml,
         "route-time-simulation-console",
         "width=1320,height=940,resizable=yes,scrollbars=yes"
       );
-    if (!resultsWindow) {
-      routeTimeResultsWindowRef = openRouteTimeInlineWindow(pendingHtml, "운행시간 시뮬레이션 실행 콘솔", "console");
-      if (!routeTimeResultsWindowRef) {
+    if (!consoleWindow) {
+      routeTimeConsoleWindowRef = openRouteTimeInlineWindow(pendingHtml, "운행시간 시뮬레이션 실행 콘솔", "console");
+      if (!routeTimeConsoleWindowRef) {
         setStatus("팝업과 인앱 창을 모두 열 수 없습니다. 브라우저 창 설정을 확인해 주세요.", true);
         return;
       }
       setStatus("Codex 인앱 창에서 운행시간 시뮬레이션을 실행 중입니다.", false);
     } else {
-      routeTimeResultsWindowRef = resultsWindow;
+      routeTimeConsoleWindowRef = consoleWindow;
     }
-    runRouteTimeSimulationInHost(groupKey, options);
+    routeTimeConsoleReportId = null;
+    runRouteTimeSimulationInHost(groupKey, normalizedOptions);
   }
 
   function openRouteTimeSimulationSettingsWindow(groupKey) {
@@ -6589,21 +6632,21 @@
       routeTimeSettingsWindowRef.__setRouteTimeLog(String(message || ""), Boolean(isError), Boolean(replace));
     }
     if (
-      routeTimeResultsWindowRef
-      && !routeTimeResultsWindowRef.closed
-      && typeof routeTimeResultsWindowRef.__appendSimulationConsoleLog === "function"
+      routeTimeConsoleWindowRef
+      && !routeTimeConsoleWindowRef.closed
+      && typeof routeTimeConsoleWindowRef.__appendSimulationConsoleLog === "function"
     ) {
-      routeTimeResultsWindowRef.__appendSimulationConsoleLog(String(message || ""), Boolean(isError), Boolean(replace));
+      routeTimeConsoleWindowRef.__appendSimulationConsoleLog(String(message || ""), Boolean(isError), Boolean(replace));
     }
   }
 
   function setRouteTimeSimulationConsoleState(state = {}) {
     if (
-      routeTimeResultsWindowRef
-      && !routeTimeResultsWindowRef.closed
-      && typeof routeTimeResultsWindowRef.__setSimulationConsoleState === "function"
+      routeTimeConsoleWindowRef
+      && !routeTimeConsoleWindowRef.closed
+      && typeof routeTimeConsoleWindowRef.__setSimulationConsoleState === "function"
     ) {
-      routeTimeResultsWindowRef.__setSimulationConsoleState(state && typeof state === "object" ? state : {});
+      routeTimeConsoleWindowRef.__setSimulationConsoleState(state && typeof state === "object" ? state : {});
     }
   }
 
@@ -6633,14 +6676,34 @@
         "width=1560,height=980,resizable=yes,scrollbars=yes"
       );
     if (!resultsWindow) {
-      routeTimeResultsWindowRef = openRouteTimeInlineWindow(resultsHtml, "운행시간 시뮬레이션 결과", "results");
-      if (!routeTimeResultsWindowRef) {
+      const inlineWindow = openRouteTimeInlineWindow(resultsHtml, "운행시간 시뮬레이션 결과", "results");
+      if (!inlineWindow) {
         setStatus("팝업과 인앱 창을 모두 열 수 없습니다. 브라우저 창 설정을 확인해 주세요.", true);
         return false;
       }
       setStatus("Codex 인앱 창에서 운행시간 시뮬레이션 결과를 열었습니다.", false);
       return true;
     }
+    return true;
+  }
+
+  function showRouteTimeSimulationConsole(reportId) {
+    const consoleWindow = routeTimeConsoleWindowRef;
+    if (routeTimeConsoleReportId !== reportId || !consoleWindow || consoleWindow.closed) return false;
+
+    if (routeTimeInlineConsoleFrameEl?.contentWindow === consoleWindow) {
+      if (routeTimeInlineFrameEl !== routeTimeInlineConsoleFrameEl) routeTimeInlineFrameEl?.remove();
+      routeTimeInlineFrameEl = routeTimeInlineConsoleFrameEl;
+      routeTimeInlineFrameEl.hidden = false;
+      routeTimeInlineWindowMode = "console";
+      if (routeTimeInlineModalBackEl) routeTimeInlineModalBackEl.hidden = true;
+      if (routeTimeInlineModalTitleEl) routeTimeInlineModalTitleEl.textContent = routeTimeInlineFrameEl.title;
+    } else if (routeTimeInlineWindowMode === "results") {
+      closeRouteTimeInlineWindow();
+      routeTimeConsoleWindowRef = consoleWindow;
+      routeTimeConsoleReportId = reportId;
+    }
+    consoleWindow.focus();
     return true;
   }
 
@@ -6670,6 +6733,8 @@
     body { margin:0; background:var(--bg); color:var(--text); font:14px/1.5 "Segoe UI","Malgun Gothic",sans-serif; }
     .layout { display:grid; grid-template-columns:380px 1fr; height:100vh; overflow:hidden; }
     .side { height:100vh; padding:18px; border-right:1px solid var(--line); background:#fff; overflow-y:auto; overflow-x:hidden; overscroll-behavior:contain; }
+    .map-toolbar { position:sticky; top:0; z-index:1; margin:-18px -18px 14px; padding:10px 18px; background:#fff; border-bottom:1px solid var(--line); }
+    .map-toolbar button { border-radius:8px; font-weight:600; }
     .map-wrap { position:relative; height:100vh; overflow:hidden; }
     #route-time-map { width:100%; height:100vh; }
     h1 { margin:0 0 6px; font-size:24px; }
@@ -6689,6 +6754,7 @@
     .section-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:8px; }
     .section-title { display:flex; align-items:center; gap:8px; }
     .section-title strong { margin:0; }
+    .section-review { margin:8px 0 0; color:#92400e; font-weight:600; }
     .badge { display:inline-flex; align-items:center; height:24px; padding:0 9px; border-radius:999px; background:var(--accent-soft); color:var(--accent); font-size:12px; font-weight:700; }
     .section-stop-list { display:grid; gap:8px; margin-top:10px; }
     .section-stop-item { padding:10px 12px; border:1px solid var(--line); border-radius:12px; background:#fff; }
@@ -6721,7 +6787,7 @@
     .debug-panel { position:fixed; right:14px; bottom:14px; width:360px; max-height:240px; overflow:auto; padding:12px; border-radius:14px; background:rgba(15,23,42,.92); color:#e5eefb; font:12px/1.55 Consolas,"Courier New",monospace; box-shadow:0 16px 32px rgba(15,23,42,.28); z-index:9999; }
     .debug-panel strong { display:block; margin-bottom:6px; color:#93c5fd; font-size:12px; }
     .debug-line { white-space:pre-wrap; word-break:break-word; opacity:.95; }
-    .dir-arrow { width:18px; height:18px; display:grid; place-items:center; border-radius:999px; background:rgba(17,24,39,.78); color:#fff; font:700 11px/1 Segoe UI,Malgun Gothic,sans-serif; box-shadow:0 4px 10px rgba(15,23,42,.18); }
+    .dir-arrow { width:18px; height:18px; display:grid; place-items:center; border:1px solid #fff; border-radius:5px; background:#1e293b; color:#fff; font:700 13px/1 sans-serif; pointer-events:none; }
     .stop-pin { min-width:22px; height:22px; padding:0 6px; display:grid; place-items:center; border-radius:999px; background:#ffffff; border:2px solid #111827; color:#111827; font:700 11px/1 Segoe UI,Malgun Gothic,sans-serif; box-shadow:0 4px 10px rgba(15,23,42,.16); }
     .guidance-pin { min-width:24px; height:24px; padding:0 5px; display:grid; place-items:center; border-radius:999px; background:#fff; border:2px dashed #6d28d9; color:#6d28d9; font:700 10px/1 Segoe UI,Malgun Gothic,sans-serif; box-shadow:0 3px 8px rgba(15,23,42,.14); }
     @media (max-width: 980px) { .layout { grid-template-columns:1fr; grid-template-rows:auto 1fr; } .side { height:auto; max-height:35vh; border-right:0; border-bottom:1px solid var(--line); } .map-wrap { height:65vh; } #route-time-map { height:65vh; } }
@@ -6730,18 +6796,22 @@
 <body>
   <div class="layout">
     <aside class="side">
+      <div class="map-toolbar">
+        <button id="back-to-simulation-results" type="button"><span aria-hidden="true">←</span> 결과로 돌아가기</button>
+      </div>
       <h1>${escapeHtml(routeName)}</h1>
       <p>출발시각 ${escapeHtml(simulation?.departureTime || "-")} 기준입니다. ${isDrawnPathMode ? "사용자가 그린 KML 선형을 그대로 표시하고, 같은 선형으로 거리를 계산했습니다." : "원본과 분석 경로는 같은 요청 지점 사이를 비교합니다. 정류장 간 운행시간에는 앞 요청 구간의 주행시간이 포함될 수 있습니다."}</p>
       ${(simulation?.pathWarnings || []).map(warning => `<p>${escapeHtml(warning)}</p>`).join("")}
       <div class="legend">
         <div class="legend-item"><span class="line dashed" style="border-top-color:#94a3b8;"></span><span>원본 전체 경로</span></div>
-        <div class="legend-item"><span class="line" style="border-top-color:#111827;"></span><span>${isDrawnPathMode ? "계산 기준 경로(그린 경로 고정)" : "분석 전체 경로"}</span></div>
+        <div class="legend-item"><span class="line" style="border-top-color:#111827;"></span><span>${isDrawnPathMode ? "계산 기준 경로(그린 경로 고정)" : "카카오 전체 경로"}</span></div>
         <div class="legend-item"><span class="line" style="border-top-color:#2563eb;"></span><span>원본구간</span></div>
-        <div class="legend-item"><span class="line" style="border-top-color:#111827;border-top-width:7px;opacity:.55;"></span><span>분석구간</span></div>
+        <div class="legend-item"><span class="line" style="border-top-color:#111827;border-top-width:7px;opacity:.55;"></span><span>${isDrawnPathMode ? "분석구간" : "카카오 구간"}</span></div>
+        <div class="legend-item"><span class="dir-arrow" aria-hidden="true">↑</span><span>${isDrawnPathMode ? "계산 경로 진행 방향" : "카카오 경로 진행 방향"}</span></div>
       </div>
       <div class="toggle-list">
         <label class="toggle-item"><input id="toggle-original-path" type="checkbox" checked><span class="swatch" style="background:#94a3b8;"></span>원본 경로</label>
-        <label class="toggle-item"><input id="toggle-analysis-path" type="checkbox" checked><span class="swatch" style="background:#111827;"></span>분석 경로</label>
+        <label class="toggle-item"><input id="toggle-analysis-path" type="checkbox" checked><span class="swatch" style="background:#111827;"></span>${isDrawnPathMode ? "분석 경로" : "카카오 경로"}</label>
         <label class="toggle-item"><input id="toggle-sections" type="checkbox" checked><span class="swatch" style="background:#2563eb;"></span>체크한 구간만 표시</label>
         <p>구간 선택을 켜면 아래에서 체크한 구간만 표시합니다. 끄면 전체 경로를 표시합니다.</p>
         <button id="show-selected-sections" type="button">체크한 구간 모두 보기</button>
@@ -6772,7 +6842,7 @@
                 <div data-section-analysis-value="${index}">${escapeHtml(section.analysisSummary || `${formatSimulationDurationLabel(section.analysisDriveSeconds)} / ${(Number(section.analysisDistanceMeters || 0) / 1000).toFixed(2)}km`)}</div>
               </div>
             </div>
-            <p data-section-validation="${index}"${section.validationMessage ? "" : " hidden"}>${escapeHtml(section.validationMessage || "")}</p>
+            <p data-section-validation="${index}"${section.needsReview ? ' class="section-review"' : ""}${section.validationMessage ? "" : " hidden"}>${escapeHtml(section.validationMessage || "")}</p>
             <div class="section-stop-list">
               ${(section.timelineSegments || []).map((segment) => `
                 <div class="section-stop-item">
@@ -6871,6 +6941,16 @@
     let activeSectionView = "both";
     let forcePointPickIndex = -1;
 
+    document.getElementById("back-to-simulation-results")?.addEventListener("click", () => {
+      const host = (window.opener || window.parent)?.__wonderLinxRouteTime;
+      const isInline = Boolean(window.frameElement);
+      if (!host?.showResults(payload.reportId)) {
+        setStatus("돌아갈 시뮬레이션 결과를 찾지 못했습니다.", true);
+        return;
+      }
+      if (!isInline) window.close();
+    });
+
     function setStatus(message, isError) {
       const statusEl = document.getElementById("section-status");
       if (!statusEl) return;
@@ -6933,22 +7013,40 @@
 
     function buildDirectionArrowOverlays(coordinates) {
       const overlays = [];
-      if (!Array.isArray(coordinates) || coordinates.length < 2) {
-        return overlays;
-      }
-      const step = Math.max(12, Math.floor(coordinates.length / 3));
-      for (let index = step; index < coordinates.length; index += step) {
-        const from = coordinates[Math.max(0, index - 1)];
+      if (!Array.isArray(coordinates) || coordinates.length < 2) return overlays;
+
+      const edges = [];
+      let pathMeters = 0;
+      for (let index = 1; index < coordinates.length; index += 1) {
+        const from = coordinates[index - 1];
         const to = coordinates[index];
-        if (!from || !to) continue;
-        const east = (to.lng - from.lng) * Math.cos(to.lat * Math.PI / 180);
+        const east = (to.lng - from.lng) * Math.cos((from.lat + to.lat) * Math.PI / 360);
         const north = to.lat - from.lat;
-        const angle = Math.atan2(east, north) * (180 / Math.PI);
+        const meters = Math.hypot(east, north) * 111195;
+        if (!Number.isFinite(meters) || meters === 0) continue;
+        edges.push({ from, to, east, north, meters, startMeters: pathMeters });
+        pathMeters += meters;
+      }
+      if (!pathMeters) return overlays;
+
+      const count = Math.min(8, Math.max(1, Math.round(pathMeters / 250)));
+      const intervalMeters = pathMeters / count;
+      let edgeIndex = 0;
+      for (let index = 0; index < count; index += 1) {
+        const targetMeters = (index + 0.5) * intervalMeters;
+        while (edges[edgeIndex].startMeters + edges[edgeIndex].meters < targetMeters) edgeIndex += 1;
+        const { from, to, east, north, meters, startMeters } = edges[edgeIndex];
+        const fraction = (targetMeters - startMeters) / meters;
+        const lat = from.lat + (to.lat - from.lat) * fraction;
+        const lng = from.lng + (to.lng - from.lng) * fraction;
+        const angle = Math.atan2(east, north) * 180 / Math.PI;
         overlays.push(new window.kakao.maps.CustomOverlay({
-          position: createKakaoLatLng(to.lat, to.lng),
+          position: createKakaoLatLng(lat, lng),
           yAnchor: 0.5,
           xAnchor: 0.5,
-          content: '<div class="dir-arrow" style="transform:rotate(' + angle + 'deg);">▲</div>',
+          zIndex: 2,
+          // Opposite directions on the same centerline get markers on opposite sides.
+          content: '<div class="dir-arrow" aria-hidden="true" style="transform:rotate(' + angle + 'deg) translateX(9px);">↑</div>',
         }));
       }
       return overlays;
@@ -7264,6 +7362,7 @@
         if (summary && section.analysisSummary) summary.textContent = section.analysisSummary;
         if (validation) {
           validation.textContent = section.validationMessage || "";
+          validation.classList.toggle("section-review", section.needsReview === true);
           validation.hidden = !section.validationMessage;
         }
       });
@@ -7332,7 +7431,8 @@
             zIndex: isActive ? 34 : 18,
           });
         });
-        directionOverlays.forEach((overlay) => overlay.setMap(showAnalysis ? map : null));
+        const showDirection = analysisEnabled && (!sectionsEnabled || showAnalysis);
+        directionOverlays.forEach((overlay) => overlay.setMap(showDirection ? map : null));
         markers.forEach((overlay) => overlay.setMap(showOriginal || showAnalysis ? map : null));
         guidanceOverlays.forEach((overlay) => overlay.setMap(showOriginal || showAnalysis ? map : null));
         if (label) {
@@ -7649,11 +7749,12 @@
       const isDrawnPath = chunk.pathMode === ROUTE_TIME_SIMULATION_PATH_MODE_DRAWN;
       const originalCoordinateGroups = isDrawnPath ? chunk.coordinateGroups : chunk.originalChunkCoordinateGroups;
       const originalCoordinates = getChunkOriginalCoordinates(chunk);
-      const analysisDriveSeconds = Number(chunk.driveSeconds || 0);
-      const analysisDistanceMeters = Number(chunk.distanceMeters || 0);
+      const analysisDriveSeconds = chunk.driveSeconds;
+      const analysisDistanceMeters = chunk.distanceMeters;
       const needsReview = chunk.validation?.status === "review";
-      const analysisSummary = needsReview ? "확인 필요"
-        : `${formatSimulationDurationLabel(analysisDriveSeconds)} / ${(analysisDistanceMeters / 1000).toFixed(2)}km`;
+      const analysisSummary = hasSimulationChunkEstimate(chunk)
+        ? `${formatSimulationDurationLabel(analysisDriveSeconds)} / ${(analysisDistanceMeters / 1000).toFixed(2)}km`
+        : "예측값 없음";
       return {
         sectionIndex: Number(chunk?.chunkIndex || index + 1),
         originalCoordinateGroups,
@@ -7734,8 +7835,7 @@
   }
 
   async function runRouteTimeSimulation(groupKey, options = {}) {
-    const normalizedOptions = normalizeRouteTimeSimulationOptions(options);
-    const isDrawnPathMode = normalizedOptions.pathMode === ROUTE_TIME_SIMULATION_PATH_MODE_DRAWN;
+    const normalizedOptions = normalizeRouteTimeSimulationOptions({ ...options, pathMode: ROUTE_TIME_SIMULATION_PATH_MODE_KAKAO });
     const { selectedRouteNames } = normalizedOptions;
     if (!selectedRouteNames.length) {
       throw new Error("운행시간 시뮬레이션할 노선을 하나 이상 선택하세요.");
@@ -7759,12 +7859,10 @@
     if (!routePayload.length) {
       throw new Error("선택한 노선을 계산할 수 없습니다. 실행 로그에서 노선별 제외 사유를 확인하세요.");
     }
-    const estimatedRequests = isDrawnPathMode
-      ? 0
-      : routePayload.reduce(
-        (sum, route) => sum + ((Array.isArray(route.segments) ? route.segments.length : 0) * departureSlots.length),
-        0
-      );
+    const estimatedRequests = routePayload.reduce(
+      (sum, route) => sum + route.segments.length * departureSlots.length,
+      0
+    );
     let fetchHeartbeat = null;
     let fetchHeartbeatIndex = 0;
     const heartbeatMessages = [
@@ -7786,13 +7884,10 @@
       currentChunk: "-",
       progress: 10,
     });
-    appendRouteTimeSimulationLog(`계산 대상 ${routePayload.length}개 / 검증에서 제외 ${excludedRoutes.length}개 / 시간대 ${departureSlots.length}개 / ${isDrawnPathMode ? "카카오 호출 없이 KML 선형으로 계산" : `예상 카카오 호출 ${estimatedRequests}회`}`);
+    appendRouteTimeSimulationLog(`계산 대상 ${routePayload.length}개 / 검증에서 제외 ${excludedRoutes.length}개 / 시간대 ${departureSlots.length}개 / 예상 카카오 호출 ${estimatedRequests}회`);
     appendRouteTimeSimulationLog(`세션 ID 준비 완료 / 그룹=${groupKey} / 날짜=${normalizedOptions.selectedDate} / 간격=${normalizedOptions.intervalMinutes}분 / 버스지체보정=${Number(normalizedOptions.busDelayPercent ?? DEFAULT_BUS_DELAY_PERCENT).toFixed(1)}% / 기준대기시간=${normalizedOptions.stopDwellSeconds}초`);
-    appendRouteTimeSimulationLog(isDrawnPathMode
-      ? `적용식: (KML 그린 경로 거리 / 권역 평균 버스속도) x (1 + 버스지체보정률) + 정류장별 정차보정(기준 ${normalizedOptions.stopDwellSeconds}초 x 승객비중 가중치)`
-      : `적용식: (카카오 미래 길찾기 주행시간 x (1 + 버스지체보정률)) + 정류장별 정차보정(기준 ${normalizedOptions.stopDwellSeconds}초 x 승객비중 가중치)`);
+    appendRouteTimeSimulationLog(`적용식 · (카카오 미래 길찾기 주행시간 x (1 + 버스지체보정률)) + 정류장별 정차보정(기준 ${normalizedOptions.stopDwellSeconds}초 x 승객비중 가중치)`);
     routePayload.forEach((route, routeIndex) => {
-      (route.drawnPathMatch?.warnings || []).forEach(warning => appendRouteTimeSimulationLog(`${route.routeName}: ${warning}`));
       const routeResearch = buildRouteResearchProfile(route.routeName, route.totalDistanceMeters || 0, normalizedOptions);
       appendRouteTimeSimulationLog(
         `노선 ${routeIndex + 1}/${routePayload.length} 프리플라이트: ${route.routeName} / 정류장 ${route.stopCount}개 / 청크 ${route.segmentCount}개`
@@ -7820,48 +7915,37 @@
       }
     }
     setRouteTimeSimulationConsoleState({
-      activeLabel: isDrawnPathMode ? "Path Locked" : "Dispatch Ready",
-      statusText: isDrawnPathMode
-        ? "사용자 KML 경로를 고정하고 선형 거리 기반 계산을 준비하고 있습니다."
-        : "카카오 미래 길찾기 요청 배치를 전송할 준비가 완료되었습니다.",
+      activeLabel: "Dispatch Ready",
+      statusText: "카카오 미래 길찾기 요청을 준비했습니다.",
       currentRoute: routePayload[0]?.routeName || "-",
       currentSlot: departureSlots[0]?.label || "-",
       currentChunk: routePayload[0]?.segments?.length ? `1 / ${routePayload[0].segments.length}` : "-",
       progress: 18,
     });
     setStatus(`운행시간 시뮬레이션을 시작합니다. 노선 ${routePayload.length}개 / 시간대 ${departureSlots.length}개`, false);
-    appendRouteTimeSimulationLog(isDrawnPathMode
-      ? "사용자 KML 경로를 고정했습니다. 카카오 경로 재탐색 없이 계산합니다."
-      : "카카오 미래 길찾기 배치 요청을 전송했습니다.");
+    appendRouteTimeSimulationLog("카카오 미래 길찾기 배치 요청을 전송했습니다.");
     setRouteTimeSimulationConsoleState({
-      activeLabel: isDrawnPathMode ? "Calculating Drawn Path" : "Dispatching Kakao Jobs",
-      statusText: isDrawnPathMode
-        ? "KML 경로의 정류장 구간별 거리와 운행시간을 계산하는 중입니다."
-        : "청크별 미래 길찾기 요청을 전송하고 응답을 대기하는 중입니다.",
+      activeLabel: "Dispatching Kakao Jobs",
+      statusText: "청크별 미래 길찾기 응답을 기다리는 중입니다.",
       progress: 24,
     });
     try {
-      let responsePayload;
-      if (isDrawnPathMode) {
-        responsePayload = buildDrawnRouteTimeSimulationResponse(routePayload, departureSlots, normalizedOptions);
-      } else {
-        fetchHeartbeat = window.setInterval(() => {
-          const nextProgress = 32 + (fetchHeartbeatIndex % 6) * 8;
-          setRouteTimeSimulationConsoleState({
-            activeLabel: "Collecting Route Telemetry",
-            statusText: heartbeatMessages[fetchHeartbeatIndex % heartbeatMessages.length],
-            progress: Math.min(82, nextProgress),
-          });
-          appendRouteTimeSimulationLog(heartbeatMessages[fetchHeartbeatIndex % heartbeatMessages.length]);
-          fetchHeartbeatIndex += 1;
-        }, 1400);
-        responsePayload = await requestRouteTimeSimulation({
-          groupKey,
-          options: normalizedOptions,
-          departureSlots,
-          routes: routePayload,
+      fetchHeartbeat = window.setInterval(() => {
+        const nextProgress = 32 + (fetchHeartbeatIndex % 6) * 8;
+        setRouteTimeSimulationConsoleState({
+          activeLabel: "Collecting Route Telemetry",
+          statusText: heartbeatMessages[fetchHeartbeatIndex % heartbeatMessages.length],
+          progress: Math.min(82, nextProgress),
         });
-      }
+        appendRouteTimeSimulationLog(heartbeatMessages[fetchHeartbeatIndex % heartbeatMessages.length]);
+        fetchHeartbeatIndex += 1;
+      }, 1400);
+      const responsePayload = await requestRouteTimeSimulation({
+        groupKey,
+        options: normalizedOptions,
+        departureSlots,
+        routes: routePayload,
+      });
       if (fetchHeartbeat) {
         window.clearInterval(fetchHeartbeat);
         fetchHeartbeat = null;
@@ -7876,7 +7960,7 @@
       latestRouteTimeSimulationReport = report;
       appendRouteTimeSimulationLog(`리포트 조합 완료 / 결과 ${report.rows.length}행 / 결과 창 렌더링 준비`);
       const reviewCount = report.rows.filter(row => row.needsReview).length;
-      if (reviewCount) appendRouteTimeSimulationLog(`경로 확인 필요 ${reviewCount}행. 해당 행의 전체 운행시간은 계산에서 보류했습니다.`);
+      if (reviewCount) appendRouteTimeSimulationLog(`경로 확인 필요 ${reviewCount}행. 카카오 예측값과 확인이 필요한 구간은 결과 보기에서 확인하세요.`);
       const completionMessage = reviewCount
         ? `계산을 완료했습니다. 경로 확인이 필요한 ${reviewCount}행과 제외된 ${excludedRoutes.length}개 노선은 결과 보기에서 확인하세요.`
         : excludedRoutes.length
@@ -7888,11 +7972,12 @@
         progress: 100,
       });
       if (
-        routeTimeResultsWindowRef
-        && !routeTimeResultsWindowRef.closed
-        && typeof routeTimeResultsWindowRef.__setSimulationConsoleResultReady === "function"
+        routeTimeConsoleWindowRef
+        && !routeTimeConsoleWindowRef.closed
+        && typeof routeTimeConsoleWindowRef.__setSimulationConsoleResultReady === "function"
       ) {
-        routeTimeResultsWindowRef.__setSimulationConsoleResultReady(report.id);
+        routeTimeConsoleWindowRef.__setSimulationConsoleResultReady(report.id);
+        routeTimeConsoleReportId = report.id;
       }
       appendRouteTimeSimulationLog(`시뮬레이션이 완료되었습니다. 결과 ${report.rows.length}행`);
       appendRouteTimeSimulationLog("결과 보기 버튼이 활성화되었습니다.");
@@ -17185,6 +17270,9 @@
         closeAnalysisModal();
       }
     });
+    routeTimeInlineModalBackEl?.addEventListener("click", () => {
+      routeTimeInlineFrameEl?.contentDocument?.getElementById("back-to-simulation-console")?.click();
+    });
     routeTimeInlineModalCloseEl?.addEventListener("click", closeRouteTimeInlineWindow);
     routeTimeInlineModalEl?.addEventListener("click", (event) => {
       if (event.target === routeTimeInlineModalEl) {
@@ -17299,7 +17387,8 @@
       return buildRouteTimeSimulationPendingWindowHtml(meta);
     },
     attachConsoleWindow(targetWindow) {
-      routeTimeResultsWindowRef = targetWindow || null;
+      routeTimeConsoleWindowRef = targetWindow || null;
+      routeTimeConsoleReportId = null;
     },
     normalizeOptions(options) {
       return normalizeRouteTimeSimulationOptions(options);
@@ -17323,10 +17412,11 @@
     showResults(reportId) {
       if (!latestRouteTimeSimulationReport || latestRouteTimeSimulationReport.id !== reportId) {
         setStatus("표시할 운행시간 시뮬레이션 결과를 찾지 못했습니다. 다시 실행해 주세요.", true);
-        return;
+        return false;
       }
-      openRouteTimeSimulationResultsWindow(latestRouteTimeSimulationReport);
+      return openRouteTimeSimulationResultsWindow(latestRouteTimeSimulationReport);
     },
+    showConsole: showRouteTimeSimulationConsole,
     async recalculateSegment(reportId, routeName, departureTime, segmentIndex, forcedWaypoint = null, forcedWaypointOrder = null) {
       return recalculateRouteTimeSegment(reportId, routeName, departureTime, segmentIndex, forcedWaypoint, forcedWaypointOrder);
     },

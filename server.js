@@ -19,7 +19,7 @@ const LOCAL_SERVER_ENV = readLocalServerEnv(LOCAL_SERVER_ENV_PATH);
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY || LOCAL_SERVER_ENV.OPENAI_API_KEY || "";
 const OPENAI_MODEL = process.env.OPENAI_MODEL || "gpt-5.4";
 const KAKAO_MOBILITY_REST_API_KEY = process.env.KAKAO_MOBILITY_REST_API_KEY || LOCAL_SERVER_ENV.KAKAO_MOBILITY_REST_API_KEY || "";
-const SERVER_BUILD_TAG = "2026-12-03-public-facilities";
+const SERVER_BUILD_TAG = "2026-12-10-simulation-navigation";
 const DEFAULT_STOP_DWELL_SECONDS = 26;
 const MAX_SIMULATION_ROUTE_ATTEMPTS = 6;
 const SIMULATION_ROUTE_CORRIDOR_METERS = 120;
@@ -527,6 +527,7 @@ async function requestKakaoFutureDirectionsSafe(segment, departureTime, referenc
   let originParam = "";
   let destinationParam = "";
   let firstRejectedReason = "";
+  let unverifiedResult = null;
   let lastErrorText = "";
   let attempts = 0;
   if (reference && !reference.coordinates.length) {
@@ -585,6 +586,10 @@ async function requestKakaoFutureDirectionsSafe(segment, departureTime, referenc
         : validateSimulationRoute(reference, result);
       if (reason) {
         firstRejectedReason ||= reason;
+        // Keep the first usable prediction in case none of the retries pass validation.
+        if (result.distanceMeters > 0 && result.driveSeconds > 0) {
+          unverifiedResult ??= { ...result, validation: { status: "review", reason } };
+        }
         continue;
       }
       result.validation = {
@@ -596,6 +601,8 @@ async function requestKakaoFutureDirectionsSafe(segment, departureTime, referenc
     }
     return result;
   }
+
+  if (unverifiedResult) return { ...unverifiedResult, attempts };
 
   return {
     attempts, originParam, destinationParam, waypointsParam,
@@ -610,8 +617,8 @@ function buildSimulationChunkPayload(segment, segmentIndex, segmentResult) {
     destinationParam: segmentResult.destinationParam,
     waypointsParam: segmentResult.waypointsParam || "",
     attempts: Number(segmentResult.attempts || 0),
-    distanceMeters: Number(segmentResult.distanceMeters || 0),
-    driveSeconds: Number(segmentResult.driveSeconds || 0),
+    distanceMeters: segmentResult.distanceMeters ?? null,
+    driveSeconds: segmentResult.driveSeconds ?? null,
     sectionCount: Number(segmentResult.sectionCount || 0),
     coordinates: Array.isArray(segmentResult.routeCoordinates) ? segmentResult.routeCoordinates : [],
     validation: segmentResult.validation,
@@ -1037,14 +1044,15 @@ http
 
               const dwellSecondsTotal = Math.max(0, route.stopCount - 1) * payload.options.stopDwellSeconds;
               const needsReview = chunks.some(chunk => chunk.validation?.status === "review");
+              const hasCompleteEstimate = chunks.every(chunk => Number.isFinite(chunk.driveSeconds) && Number.isFinite(chunk.distanceMeters));
               simulations.push({
                 label: slot.label,
                 departureTime: slot.departureTime,
                 needsReview,
-                driveSeconds: needsReview ? null : Math.round(driveSeconds),
+                driveSeconds: hasCompleteEstimate ? Math.round(driveSeconds) : null,
                 dwellSecondsTotal: Math.round(dwellSecondsTotal),
-                totalSeconds: needsReview ? null : Math.round(driveSeconds + dwellSecondsTotal),
-                distanceMeters: needsReview ? null : Number(distanceMeters.toFixed(1)),
+                totalSeconds: hasCompleteEstimate ? Math.round(driveSeconds + dwellSecondsTotal) : null,
+                distanceMeters: hasCompleteEstimate ? Number(distanceMeters.toFixed(1)) : null,
                 chunks,
               });
             }

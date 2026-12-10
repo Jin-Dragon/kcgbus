@@ -122,6 +122,14 @@ test('settings form submits blank separately from zero and custom seconds', () =
   }
 });
 
+test('new simulation settings always submit Kakao, even with a stale path mode', () => {
+  const {html,submitted}=submitSettings('5');
+  assert.equal(baseApp.normalizeRouteTimeSimulationOptions().pathMode,'kakao');
+  assert.equal(submitted.pathMode,'kakao');
+  assert.match(html,/<input type="text" value="카카오 미래 길찾기 경로" readonly>/);
+  assert.doesNotMatch(html,/<select name="pathMode">/);
+});
+
 test('settings form can show an explicitly configured zero as zero', () => {
   const html=baseApp.buildRouteTimeSimulationSettingsWindowHtml('original','기존 노선',[],{stopDwellSeconds:0});
   assert.match(html,/name="stopDwellSeconds"[^>]*value="0"/);
