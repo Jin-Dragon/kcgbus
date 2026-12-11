@@ -95,7 +95,7 @@ test('coincident distinct stops are kept and contribute dwell, not artificial dr
   const points = [point(0, 0, 'A'), point(500, 0, 'B'), point(500, 0, 'C'), point(1000, 0, 'D')];
   const { row } = verifyRoute({ name: '동일 좌표 정류장', points, paths: [{ coordinates: [point(0, 0), point(1000, 0)] }] });
   assert.equal(row.stopTimeline[1].driveSeconds, 0);
-  assert.equal(row.dwellSecondsTotal, 78);
+  assert.equal(row.dwellSecondsTotal, 3 * 15);
 });
 
 test('virtual waypoint preserves geometry without adding a dwell stop', () => {
@@ -229,6 +229,14 @@ function simulateServerResponse(distance, coordinates, resultCode = 0) {
   }] }) };
 }
 
+function simulateServerSections(legs) {
+  return { ok: true, json: async () => ({ routes: [{ result_code: 0, sections: legs.map(({ distance, coordinates }) => ({
+    duration: 60,
+    distance,
+    roads: [{ vertexes: coordinates.flatMap(({ lng, lat }) => [lng, lat]) }],
+  })) }] }) };
+}
+
 async function runRouteValidationServer(fetch) {
   const context = loadRouteValidationServer(fetch);
   const start = point(0, 0);
@@ -239,30 +247,195 @@ async function runRouteValidationServer(fetch) {
   });
 }
 
-test('an excessive Kakao detour is replaced by a valid route using a nearby arrival point', async () => {
+test('nearby guides keep the requested endpoints and include the final approach', async () => {
   const requests = [];
+  const start = point(0, 0);
+  const end = point(1000, 0);
   const result = await runRouteValidationServer(async url => {
-    requests.push(new URL(url).searchParams);
-    return requests.length === 1
-      ? simulateServerResponse(21000, [point(0, 0), point(500, 10000), point(1000, 0)])
-      : simulateServerResponse(975, [point(0, 0), point(975, 0)]);
+    const query = new URL(url).searchParams;
+    requests.push(query);
+    if (requests.length === 1) return simulateServerResponse(21000, [start, point(500, 10000), end]);
+    const [lng, lat] = query.get('waypoints').split(',').map(Number);
+    const guide = { lat, lng };
+    return simulateServerSections([
+      { distance:950, coordinates:[start, guide] },
+      { distance:50, coordinates:[guide, requests.length === 2 ? point(950, 0) : end] },
+    ]);
   });
-  assert.equal(result.distanceMeters, 975);
-  assert.equal(result.validation.destinationOffsetMeters, 25);
+  assert.equal(result.distanceMeters, 1000);
+  assert.equal(result.driveSeconds, 120);
+  assert.equal(result.validation.automaticGuideCount, 1);
+  assert.equal(result.routeCoordinates.at(-1).lng, end.lng);
   assert.match(result.validation.rejectedReason, /21\.00km/);
+  assert.equal(requests.length, 3);
+  for (const query of requests.slice(1)) {
+    assert.equal(query.get('origin'), requests[0].get('origin'));
+    assert.equal(query.get('destination'), requests[0].get('destination'));
+    assert.equal(query.get('departure_time'), requests[0].get('departure_time'));
+    assert(query.get('waypoints'));
+  }
+});
+
+test('a Kakao response that stops fifty metres early cannot be used as a full prediction', async () => {
+  const result = await runRouteValidationServer(async url => {
+    const waypoint = new URL(url).searchParams.get('waypoints');
+    const start = point(0, 0);
+    const earlyEnd = point(950, 0);
+    if (!waypoint) return simulateServerResponse(950, [start, earlyEnd]);
+    const [lng, lat] = waypoint.split(',').map(Number);
+    const guide = { lat, lng };
+    return simulateServerSections([
+      { distance:900, coordinates:[start, guide] },
+      { distance:50, coordinates:[guide, earlyEnd] },
+    ]);
+  });
+  assert.equal(result.validation.status, 'review');
+  assert.match(result.validation.reason, /도착점까지 카카오 경로가 약 50m 비어/);
+  assert.equal(result.driveSeconds, undefined);
+  assert.equal(result.distanceMeters, undefined);
+});
+
+test('a stop-to-stop detour hidden in the total gets a retry with the original direction and a guide', async () => {
+  const stops = [point(0, 0, 'A'), point(0, 125, 'B'), point(1100, 125, 'C')]
+    .map(stop => ({ ...stop, candidateCoordinates: [stop] }));
+  const [start, middle, end] = stops;
+  const legs = [[start, middle], [middle, end]];
+  const requests = [];
+  const server = loadRouteValidationServer(async url => {
+    const query = new URL(url).searchParams;
+    requests.push(query);
+    if (requests.length === 1) return simulateServerSections([
+      { distance:600, coordinates:[start, point(100, -100), point(0, -150), start, middle] },
+      { distance:1100, coordinates:[middle, end] },
+    ]);
+    const [guideParam] = query.get('waypoints').split('|');
+    const [lng, lat] = guideParam.split(',').map(Number);
+    const guide = { lat, lng };
+    return simulateServerSections([
+      { distance:41, coordinates:[start, guide] },
+      { distance:84, coordinates:[guide, middle] },
+      { distance:1100, coordinates:[middle, end] },
+    ]);
+  });
+  const reference = server.normalizeSimulationRouteReference({
+    coordinates: stops, legs, originLegMeters:125, destinationLegMeters:1100,
+  });
+  const result = await server.requestKakaoFutureDirectionsSafe(stops, '202612111700', reference);
   assert.equal(requests.length, 2);
-  assert.equal(requests[1].get('origin'), requests[0].get('origin'));
-  assert.notEqual(requests[1].get('destination'), requests[0].get('destination'));
+  assert.match(requests[0].get('origin'), /,angle=0$/);
+  assert.equal(requests[0].get('origin'), requests[1].get('origin'));
+  assert.equal(requests[0].get('destination'), requests[1].get('destination'));
+  assert.equal(requests[1].get('waypoints').split('|').length, 2);
   assert.equal(requests[1].get('departure_time'), requests[0].get('departure_time'));
+  assert.equal(result.distanceMeters, 1225);
+  assert.equal(result.validation.status, 'accepted');
+  assert.equal(result.validation.automaticGuideCount, 1);
+  assert.match(result.validation.rejectedReason, /A → B/);
+  const chunk = server.buildSimulationChunkPayload(stops, 1, result);
+  assert.equal(chunk.originHeadingDegrees, 0);
+  assert.deepEqual(Array.from(chunk.stops, stop => stop.name), ['A', 'B', 'C']);
+  assert.match(app.formatSimulationChunkValidation(chunk), /자동 유도점 1개/);
+});
+
+test('a detour retries the affected stop with its original position before adding guides', async () => {
+  const start = point(0, 0, 'A');
+  const middle = point(500, 0, 'B');
+  const end = point(1000, 0, 'C');
+  const original = point(1000, 10);
+  const requests = [];
+  const server = loadRouteValidationServer(async url => {
+    const query = new URL(url).searchParams;
+    requests.push(query);
+    return simulateServerSections([
+      { distance: 500, coordinates: [start, middle] },
+      requests.length === 1
+        ? { distance: 1350, coordinates: [middle, point(1400, 0), end] }
+        : { distance: 500, coordinates: [middle, end] },
+    ]);
+  });
+  const stops = [start, middle, { ...end, originalLat: original.lat, originalLng: original.lng }];
+  const reference = server.normalizeSimulationRouteReference({
+    coordinates: [start, middle, end], legs: [[start, middle], [middle, end]],
+    originLegMeters: 500, destinationLegMeters: 500,
+  });
+  const result = await server.requestKakaoFutureDirectionsSafe(stops, '202612111900', reference);
+  assert.equal(requests.length, 2);
+  for (const field of ['origin', 'waypoints', 'departure_time', 'priority']) {
+    assert.equal(requests[1].get(field), requests[0].get(field));
+  }
+  assert.equal(requests[1].get('destination'), `${+original.lng.toFixed(7)},${+original.lat.toFixed(7)}`);
+  assert.equal(result.distanceMeters, 1000);
+  assert.equal(result.validation.status, 'accepted');
+  assert.match(app.formatSimulationChunkValidation(server.buildSimulationChunkPayload(stops, 1, result)), /정류장 원본 좌표 적용 \(C\)/);
+});
+
+test('a remaining detour uses the closest usable result and preserves its warning', async () => {
+  const start = point(0, 0, 'A');
+  const middle = point(500, 0, 'B');
+  const end = point(1000, 0, 'C');
+  const original = point(500, 10);
+  const requests = [];
+  const server = loadRouteValidationServer(async url => {
+    const query = new URL(url).searchParams;
+    const waypoints = query.get('waypoints').split('|');
+    requests.push(waypoints);
+    if (waypoints.length !== 1) return simulateServerResponse(0, [], 1);
+    return simulateServerSections([
+      { distance: 500, coordinates: [start, middle] },
+      waypoints[0] === `${+original.lng.toFixed(7)},${+original.lat.toFixed(7)}`
+        ? { distance: 900, coordinates: [middle, point(1200, 0), end] }
+        : { distance: 1350, coordinates: [middle, point(1400, 0), end] },
+    ]);
+  });
+  const reference = server.normalizeSimulationRouteReference({
+    coordinates: [start, middle, end], legs: [[start, middle], [middle, end]],
+    originLegMeters: 500, destinationLegMeters: 500,
+  });
+  const stops = [start, { ...middle, originalLat: original.lat, originalLng: original.lng }, end];
+  const result = await server.requestKakaoFutureDirectionsSafe(stops, '202612111900', reference);
+  assert.notDeepEqual(requests[1], requests[0]);
+  assert.equal(result.distanceMeters, 1400);
+  assert.equal(result.validation.status, 'review');
+  assert.match(result.validation.reason, /B → C/);
+  assert.equal(result.validation.originalStopNames[0], 'B');
+});
+
+test('an original stop coordinate cannot move the end of an overlapping section away from the route', async () => {
+  const start = point(0, 0, 'A');
+  const end = point(1000, 0, 'B');
+  const original = point(1060, 0);
+  const server = loadRouteValidationServer(async url => {
+    const query = new URL(url).searchParams;
+    if (query.has('waypoints')) return simulateServerResponse(0, [], 1);
+    if (query.get('destination') === `${+original.lng.toFixed(7)},${+original.lat.toFixed(7)}`) {
+      return simulateServerResponse(1060, [start, original]);
+    }
+    return simulateServerResponse(1850, [start, point(1425, 0), end]);
+  });
+  const result = await server.requestKakaoFutureDirectionsSafe(
+    [start, { ...end, originalLat: original.lat, originalLng: original.lng }], '202612111900',
+    server.normalizeSimulationRouteReference({ coordinates: [start, end] })
+  );
+  assert.equal(result.distanceMeters, 1850);
+  assert.equal(result.validation.status, 'review');
+  assert.equal(result.validation.originalStopNames.length, 0);
 });
 
 test('a usable Kakao detour keeps the time, geometry and warning throughout the report', async () => {
   let attempts = 0;
   const detour = [point(0, 0), point(0, 500), point(1000, 500), point(1000, 0)];
-  const prediction = await runRouteValidationServer(async () => {
+  const prediction = await runRouteValidationServer(async url => {
     attempts += 1;
     if (attempts === 1) return simulateServerResponse(0, [], 1);
-    return simulateServerResponse(attempts === 2 ? 1100 : 1200, detour);
+    const distance = attempts === 2 ? 1100 : 1200;
+    const waypoint = new URL(url).searchParams.get('waypoints');
+    if (!waypoint) return simulateServerResponse(distance, detour);
+    const [lng, lat] = waypoint.split(',').map(Number);
+    const guide = { lat, lng };
+    return simulateServerSections([
+      { distance:distance - 25, coordinates:[...detour.slice(0, -1), guide] },
+      { distance:25, coordinates:[guide, detour.at(-1)] },
+    ]);
   });
   assert.equal(attempts, 6);
   assert.equal(prediction.attempts, 6);
@@ -307,8 +480,72 @@ test('a usable Kakao detour keeps the time, geometry and warning throughout the 
   assert.equal(row.needsReview, false);
 });
 
+test('endpoint road events recover with a labeled Kakao prediction at the same points and time', async () => {
+  const start = point(0, 0, 'A');
+  const middle = point(500, 0, 'B');
+  const end = point(1000, 0, 'C');
+  const stops = [start, middle, end].map(stop => ({ ...stop, candidateCoordinates: [stop] }));
+  const departureTime = '202612111800';
+  for (const code of [105, 106]) {
+    const requests = [];
+    const server = loadRouteValidationServer(async url => {
+      const query = new URL(url).searchParams;
+      requests.push(query);
+      return query.has('roadevent')
+        ? simulateServerSections([
+          { distance: 500, coordinates: [start, middle] },
+          { distance: 500, coordinates: [middle, end] },
+        ])
+        : simulateServerResponse(0, [], code);
+    });
+    const result = await server.requestKakaoFutureDirectionsSafe(stops, departureTime);
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].get('roadevent'), '1');
+    requests[1].delete('roadevent');
+    assert.equal(requests[1].toString(), requests[0].toString());
+    const chunk = server.buildSimulationChunkPayload(stops, 1, result);
+    assert.equal(chunk.attempts, 2);
+    assert.equal(chunk.driveSeconds, 120);
+    assert.equal(chunk.validation.status, 'review');
+    assert.equal(chunk.validation.roadEventCode, code);
+
+    const route = { name: '도로 통제 보조 예측', points: stops, paths: [] };
+    const context = contextFor(route);
+    const report = context.buildRouteTimeSimulationReport({ routes: [{
+      routeName: route.name, stopCount: stops.length, segmentCount: 1,
+      simulations: [{ label: '18:00', departureTime, driveSeconds: 120, distanceMeters: 1000, chunks: [chunk] }],
+    }] }, { pathMode: 'kakao', stopDwellSeconds: 5, busDelayPercent: 10 });
+    const row = report.rows[0];
+    assert.equal(row.totalSeconds, 142);
+    assert.match(context.buildRouteTimeSimulationRowsHtml(report.routes[0]), /보조 예측 · 구간 1/);
+    assert.match(context.buildRouteTimeSimulationResultsWindowHtml(report), /주변의 도로 통제를 제외해 계산/);
+    assert.match(context.buildRouteTimeSimulationExcelWorkbook(report), /보조 예측 · 출발·도착점 주변 도로 통제 제외/);
+    assert.match(context.buildRouteTimeSimulationLogText(row), new RegExp(`카카오 ${code}\\)`));
+    context.latestRouteTimeSimulationReport = report;
+    const [section] = context.getRouteTimeSimulationMapWindowPayload(report.id, route.name, departureTime).sections;
+    assert.match(section.validationMessage, /보조 예측 · 출발·도착점 주변 도로 통제 제외/);
+  }
+});
+
+test('a road-event fallback with a missing endpoint leaves the prediction unavailable', async () => {
+  const start = point(0, 0, 'A');
+  const end = point(1000, 0, 'B');
+  const server = loadRouteValidationServer(async url => new URL(url).searchParams.has('roadevent')
+    ? simulateServerResponse(900, [point(100, 0), end])
+    : simulateServerResponse(0, [], 105));
+  const stops = [start, end];
+  const result = await server.requestKakaoFutureDirectionsSafe(stops, '202612111800');
+  const chunk = server.buildSimulationChunkPayload(stops, 1, result);
+  assert.equal(chunk.attempts, 2);
+  assert.equal(chunk.driveSeconds, null);
+  assert.equal(chunk.validation.roadEventCode, undefined);
+});
+
 test('missing Kakao predictions never produce a zero or partial route total', async () => {
-  const server = loadRouteValidationServer(async () => simulateServerResponse(0, [], 1));
+  const server = loadRouteValidationServer(async url => {
+    assert.equal(new URL(url).searchParams.has('roadevent'), false);
+    return simulateServerResponse(0, [], 107);
+  });
   const start = point(0, 0, 'A');
   const end = point(1000, 0, 'B');
   const stops = [start, end].map(stop => ({ ...stop, candidateCoordinates: [stop] }));

@@ -22,8 +22,8 @@
   const ROUTE_TIME_SIMULATION_BASE_STOP_COUNT = ROUTE_TIME_SIMULATION_CHUNK_STOP_COUNT - 1;
   const ROUTE_TIME_SIMULATION_PATH_MODE_DRAWN = "drawn";
   const ROUTE_TIME_SIMULATION_PATH_MODE_KAKAO = "kakao";
-  const RESEARCH_BASE_DWELL_SECONDS = 26;
-  const DEFAULT_BUS_DELAY_PERCENT = 9;
+  const RESEARCH_BASE_DWELL_SECONDS = 15;
+  const DEFAULT_BUS_DELAY_PERCENT = 0;
   const OVERLAP_DISTANCE_THRESHOLD_METERS = 20;
   const POINT_CREATION_KIND_STOP = "stop";
   const POINT_CREATION_KIND_GUIDANCE = "guidance";
@@ -4500,8 +4500,7 @@
   }
 
   function buildRouteTimeSimulationSettingsWindowHtml(groupKey, groupLabel, routeItems, defaults) {
-    const defaultStopDwellSeconds = normalizeStopDwellSeconds(defaults.stopDwellSeconds);
-    const stopDwellInputValue = defaultStopDwellSeconds === RESEARCH_BASE_DWELL_SECONDS ? "" : String(defaultStopDwellSeconds);
+    const stopDwellInputValue = String(normalizeStopDwellSeconds(defaults.stopDwellSeconds));
     const routeItemsHtml = routeItems.map((item) => `
       <label class="route-item${item.disabled ? " is-disabled" : ""}">
         <input name="routeNames" type="checkbox" value="${escapeHtml(item.routeName)}" ${item.disabled ? "disabled" : "checked"}>
@@ -4763,6 +4762,7 @@
   function buildSimulationRouteReference(groups = []) {
     return {
       coordinates: flattenCoordinateGroups(groups),
+      legs: groups,
       originLegMeters: measureCoordinatePathDistance(groups[0] || []),
       destinationLegMeters: measureCoordinatePathDistance(groups.at(-1) || []),
     };
@@ -6146,13 +6146,18 @@
 
   function formatSimulationChunkValidation(chunk) {
     const validation = chunk?.validation;
+    const originalStops = validation?.originalStopNames?.length
+      ? `정류장 원본 좌표 적용 (${validation.originalStopNames.join(", ")})`
+      : "";
     if (validation?.status === "review") {
       const label = hasSimulationChunkEstimate(chunk) ? "확인 필요" : "예측값 없음";
-      return `${label} · ${validation.reason}`;
+      return [label, validation.reason, originalStops].filter(Boolean).join(" · ");
     }
     const offsets = [
       validation?.originOffsetMeters ? `출발 좌표 ${validation.originOffsetMeters}m 진행 방향으로` : "",
       validation?.destinationOffsetMeters ? `도착 좌표 ${validation.destinationOffsetMeters}m 앞당김` : "",
+      originalStops,
+      validation?.automaticGuideCount ? `자동 유도점 ${validation.automaticGuideCount}개` : "",
     ].filter(Boolean);
     return offsets.length ? `카카오 요청 보정 · ${offsets.join(" / ")}${validation.rejectedReason ? ` · ${validation.rejectedReason}` : ""}` : "";
   }
@@ -6171,10 +6176,14 @@
         : Number(item.researchProfile?.kakaoDriveSeconds || 0);
       const hasEstimate = Number.isFinite(item.totalSeconds);
       const reviewSections = (item.chunks || []).filter(chunk => chunk.validation?.status === "review");
-      const reviewLabel = reviewSections.length
-        ? `확인 필요 · 구간 ${reviewSections.map(chunk => chunk.chunkIndex).join(", ")}`
-        : "";
-      const reviewDetails = reviewSections.map(chunk => `구간 ${chunk.chunkIndex} · ${chunk.validation.reason}`).join("\n");
+      const reviewLabels = [
+        ["확인 필요", reviewSections.filter(chunk => !chunk.validation.roadEventCode)],
+        ["보조 예측", reviewSections.filter(chunk => chunk.validation.roadEventCode)],
+      ].filter(([, sections]) => sections.length).map(([label, sections]) => {
+        const numbers = sections.map(chunk => chunk.chunkIndex).join(", ");
+        const details = sections.map(chunk => `구간 ${chunk.chunkIndex} · ${chunk.validation.reason}`).join("\n");
+        return `<span class="simulation-review" title="${escapeHtml(details)}">${escapeHtml(`${label} · 구간 ${numbers}`)}</span>`;
+      }).join("");
       return `
       <tr class="simulation-row">
         <td>${escapeHtml(item.label)}</td>
@@ -6183,7 +6192,7 @@
         <td>${escapeHtml(formatSimulationDurationLabel(item.dwellSecondsTotal))}</td>
         <td>${hasEstimate ? escapeHtml(formatSimulationDurationLabel(item.researchProfile?.busDelaySeconds || 0)) : "-"}</td>
         <td><strong>${hasEstimate ? escapeHtml(formatSimulationDurationLabel(item.totalSeconds)) : "시간 산출 불가"}</strong>
-          ${reviewLabel ? `<span class="simulation-review" title="${escapeHtml(reviewDetails)}">${escapeHtml(reviewLabel)}</span>` : ""}
+          ${reviewLabels}
         </td>
         <td>${hasEstimate ? `${escapeHtml((item.distanceMeters / 1000).toFixed(2))}km` : "-"}</td>
         <td style="white-space:nowrap;display:flex;gap:8px;flex-wrap:wrap;">
@@ -6219,7 +6228,7 @@
       `총 정차 보정: ${formatSimulationDurationLabel(simulation.dwellSecondsTotal || 0)}`,
       `총 운행시간: ${durationLabel(simulation.totalSeconds)}`,
       `총 거리: ${hasEstimate ? `${(simulation.distanceMeters / 1000).toFixed(2)}km` : "-"}`,
-      ...(simulation.needsReview && hasEstimate ? ["경로 확인 필요 · 예상 시간에 검증을 통과하지 못한 카카오 경로가 포함되어 있습니다. 경로보기에서 원본과 비교하고 경로유도점을 보정하세요."] : []),
+      ...(simulation.needsReview && hasEstimate ? ["확인 필요 · 아래 구간별 계산 로그에서 경로와 도로 통제 조건을 확인하세요."] : []),
       "",
       "[연구 기반 적용값]",
       `경로 기준: ${research.pathMode === ROUTE_TIME_SIMULATION_PATH_MODE_KAKAO ? "카카오 미래 길찾기 경로" : "사용자 KML 그린 경로 고정"}`,
@@ -6256,6 +6265,7 @@
         `- 포함 정류장: ${(chunk.stops || []).filter(isDisplayableSimulationStop).length}개`,
         `- 포함 경로유도점: ${(chunk.stops || []).filter((stop) => isVirtualRoutingPoint(stop) && !stop.isSimulationCorrection).length}개`,
         `- origin: ${chunk.originParam || "-"}`,
+        ...(Number.isFinite(chunk.originHeadingDegrees) ? [`- 출발 방향 ${chunk.originHeadingDegrees}°`] : []),
         `- destination: ${chunk.destinationParam || "-"}`,
         `- waypoints: ${chunk.waypointsParam || "-"}`,
         `- attempts: ${chunk.attempts || 0}`,
@@ -6314,6 +6324,8 @@
     const isDrawnPathMode = report.options?.pathMode === ROUTE_TIME_SIMULATION_PATH_MODE_DRAWN;
     const baseDwellSeconds = normalizeStopDwellSeconds(report.options?.stopDwellSeconds);
     const excludedRoutes = report.excludedRoutes || [];
+    const reviewChunks = report.rows.filter(row => Number.isFinite(row.totalSeconds))
+      .flatMap(row => (row.chunks || []).filter(chunk => chunk.validation?.status === "review"));
     const routeCards = (report.routes || []).map((route) => `
       <div class="card">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
@@ -6393,8 +6405,10 @@
       </div>
       <p class="note" id="simulation-console-unavailable" role="status" hidden>이전 실행 콘솔이 닫혀 있습니다.</p>
       <p class="note" style="margin-top:12px;">${isDrawnPathMode ? "결과는 사용자가 그린 KML 선형의 정류장 구간별 거리에 권역 평균 버스속도와 버스지체보정률을 적용한 값입니다." : "결과는 카카오 미래 길찾기 주행시간에 버스지체보정률을 적용한 값입니다."} 정류장별 기본 대기시간 ${escapeHtml(String(baseDwellSeconds))}초에 승객 비중 가중치를 적용하며, 마지막 정류장과 경로유도점은 정차보정에서 제외합니다.</p>
-      ${report.rows.some(row => row.needsReview && Number.isFinite(row.totalSeconds)) ? `
+      ${reviewChunks.some(chunk => !chunk.validation.roadEventCode) ? `
       <p class="simulation-review">확인 필요가 표시된 시간에는 검증을 통과하지 못한 카카오 경로의 주행시간이 포함됩니다. 경로보기에서 해당 구간을 원본과 비교하고 경로유도점을 조정하세요.</p>` : ""}
+      ${reviewChunks.some(chunk => chunk.validation.roadEventCode) ? `
+      <p class="simulation-review">보조 예측 구간은 출발·도착점 주변의 도로 통제를 제외해 계산했습니다. 실제 운행 가능 여부는 해당 도로의 통제 정보를 확인하세요.</p>` : ""}
     </div>
     ${excludedRoutes.length ? `
     <section class="card">
@@ -15333,7 +15347,6 @@
     }
 
     clearCountedStopOverlay();
-    const populationEstimate = estimatePointPopulation(point, 100);
     const detailKey = (label) => label.trim().toLowerCase().replace(/[\s_-]+/g, "");
     const extraDetails = new Map();
     for (const { name, value } of normalizeExtendedData(point.extendedData)) {
@@ -15351,7 +15364,7 @@
       "lat", "latitude", "lng", "lon", "longitude", "위도", "경도",
       "description", "설명", "address", "주소", "phonenumber", "phone", "전화번호", "arsid", "ars번호",
       "경로유도점", "ridership", "boardingcount", "passengercount", "탑승객수",
-      "100m예상가구수", "100m예상인구수", "추정근거",
+      "100m예상가구수", "예상가구수", "100m예상인구수", "예상인구수", "추정근거",
     ]);
     if (expand) openPointDetailsSection();
     pointDetailsEl.classList.remove("empty");
@@ -15364,9 +15377,6 @@
       { label: "전화번호", value: point.phoneNumber || detailValue("phonenumber", "phone", "전화번호") },
       { label: "ARS 번호", value: detailValue("arsid", "ars번호") },
       { label: "탑승객 수", value: normalizeRidershipValue(point.ridership) == null ? "" : `${formatRidershipValue(point.ridership)}명` },
-      { label: "100m 예상 가구수", value: `${populationEstimate.estimatedHouseholds}가구` },
-      { label: "100m 예상 인구수", value: `${populationEstimate.estimatedPopulation}명` },
-      { label: "추정 근거", value: populationEstimate.basisText },
     ].filter((row) => row.value);
     const isOperationalStop = !isVirtualRoutingPoint(point);
     for (const [key, detail] of extraDetails) {

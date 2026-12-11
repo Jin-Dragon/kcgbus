@@ -19,10 +19,11 @@ const LOCAL_SERVER_ENV = readLocalServerEnv(LOCAL_SERVER_ENV_PATH);
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY || LOCAL_SERVER_ENV.OPENAI_API_KEY || "";
 const OPENAI_MODEL = process.env.OPENAI_MODEL || "gpt-5.4";
 const KAKAO_MOBILITY_REST_API_KEY = process.env.KAKAO_MOBILITY_REST_API_KEY || LOCAL_SERVER_ENV.KAKAO_MOBILITY_REST_API_KEY || "";
-const SERVER_BUILD_TAG = "2026-12-10-simulation-navigation";
-const DEFAULT_STOP_DWELL_SECONDS = 26;
+const SERVER_BUILD_TAG = "2026-12-11-simulation-routing";
+const DEFAULT_STOP_DWELL_SECONDS = 15;
 const MAX_SIMULATION_ROUTE_ATTEMPTS = 6;
 const SIMULATION_ROUTE_CORRIDOR_METERS = 120;
+const SIMULATION_MAX_ENDPOINT_GAP_METERS = 25;
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -223,6 +224,8 @@ function normalizeSimulationPointWithCandidates(point) {
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
     return null;
   }
+  const originalLat = point.originalLat == null ? lat : Number(point.originalLat);
+  const originalLng = point.originalLng == null ? lng : Number(point.originalLng);
   const candidateCoordinates = Array.isArray(point?.candidateCoordinates)
     ? point.candidateCoordinates
       .map((item) => {
@@ -243,8 +246,8 @@ function normalizeSimulationPointWithCandidates(point) {
     lat,
     lng,
     candidateCoordinates: candidateCoordinates.length ? candidateCoordinates : [{ lat, lng }],
-    originalLat: Number.isFinite(Number(point?.originalLat)) ? Number(point.originalLat) : lat,
-    originalLng: Number.isFinite(Number(point?.originalLng)) ? Number(point.originalLng) : lng,
+    originalLat: Number.isFinite(originalLat) ? originalLat : lat,
+    originalLng: Number.isFinite(originalLng) ? originalLng : lng,
     snappedToPath: point?.snappedToPath === true,
     snapDistanceMeters: Number.isFinite(Number(point?.snapDistanceMeters)) ? Number(point.snapDistanceMeters) : null,
     isVirtual: point?.isVirtual === true,
@@ -330,11 +333,12 @@ function normalizeRouteTimeSimulationPayload(payload) {
 
 function normalizeSimulationRouteReference(value) {
   if (value == null) return null;
-  const coordinates = Array.isArray(value.coordinates) ? value.coordinates.filter(point => (
+  const normalizeCoordinates = coordinates => Array.isArray(coordinates) ? coordinates.filter(point => (
     Number.isFinite(point?.lat) && Math.abs(point.lat) <= 90 && Number.isFinite(point?.lng) && Math.abs(point.lng) <= 180
   )).map(({ lat, lng }) => ({ lat, lng })) : [];
   return {
-    coordinates,
+    coordinates: normalizeCoordinates(value.coordinates),
+    legs: Array.isArray(value.legs) ? value.legs.map(normalizeCoordinates) : [],
     originLegMeters: Math.max(0, Number(value.originLegMeters) || 0),
     destinationLegMeters: Math.max(0, Number(value.destinationLegMeters) || 0),
   };
@@ -378,24 +382,33 @@ function measureRouteOutsideCorridor(reference, actual) {
   return outsideMeters;
 }
 
-function validateSimulationRoute(reference, result) {
+function assessSimulationRoute(reference, result, isLeg = false) {
   const source = reference.coordinates[0];
   const referencePath = toSimulationRouteMeters(reference.coordinates, source);
   const referenceMeters = measureSimulationRoutePath(referencePath);
   const distanceMeters = result.distanceMeters;
-  const distanceLabel = `원본 ${(referenceMeters / 1000).toFixed(2)}km / 카카오 ${(distanceMeters / 1000).toFixed(2)}km`;
-  if (referenceMeters > 30 && distanceMeters === 0) return `카카오 주행 거리가 0m로 반환됐습니다 (${distanceLabel}).`;
-  if (referenceMeters <= 30 && distanceMeters > 120) return `짧은 정류장 구간에 우회가 생겼습니다 (${distanceLabel}).`;
-  if ((distanceMeters > referenceMeters * 1.8 && distanceMeters - referenceMeters > 350)
-    || (distanceMeters < referenceMeters * 0.65 && referenceMeters - distanceMeters > 350)) {
-    return `경로 거리 차이가 큽니다 (${distanceLabel}).`;
-  }
+  const minimumDifferenceMeters = isLeg ? 100 : 350;
+  const maximumDistanceRatio = isLeg ? 1.5 : 1.8;
+  const distanceDifference = Math.abs(distanceMeters - referenceMeters);
+  const tooLong = (referenceMeters <= 30 && distanceMeters > 120)
+    || (distanceMeters > referenceMeters * maximumDistanceRatio && distanceDifference > minimumDifferenceMeters);
   const actualPath = toSimulationRouteMeters(result.routeCoordinates, source);
   const outsideMeters = measureRouteOutsideCorridor(referencePath, actualPath);
-  if (outsideMeters > Math.max(350, measureSimulationRoutePath(actualPath) * 0.3)) {
-    return `그린 경로에서 약 ${Math.round(outsideMeters)}m 벗어납니다 (${distanceLabel}).`;
+  const outsideCorridor = outsideMeters > Math.max(minimumDifferenceMeters, measureSimulationRoutePath(actualPath) * 0.3);
+  const distanceLabel = `원본 ${(referenceMeters / 1000).toFixed(2)}km / 카카오 ${(distanceMeters / 1000).toFixed(2)}km`;
+  let reason = "";
+  if (referenceMeters > 30 && distanceMeters === 0) {
+    reason = `카카오 주행 거리가 0m로 반환됐습니다 (${distanceLabel}).`;
+  } else if (referenceMeters <= 30 && tooLong) {
+    reason = `짧은 정류장 구간에 우회가 생겼습니다 (${distanceLabel}).`;
+  } else if (tooLong || (distanceMeters < referenceMeters * 0.65 && distanceDifference > minimumDifferenceMeters)) {
+    reason = `경로 거리 차이가 큽니다 (${distanceLabel}).`;
+  } else if (distanceMeters > 0 && actualPath.length < 2) {
+    reason = "카카오 응답에 경로 좌표가 없습니다.";
+  } else if (outsideCorridor) {
+    reason = `그린 경로에서 약 ${Math.round(outsideMeters)}m 벗어납니다 (${distanceLabel}).`;
   }
-  return "";
+  return { reason, deviationMeters: distanceDifference + outsideMeters, hasDetour: tooLong || outsideCorridor };
 }
 
 function getSimulationReferenceOffsetPoint(coordinates, offsetMeters) {
@@ -413,30 +426,96 @@ function getSimulationReferenceOffsetPoint(coordinates, offsetMeters) {
   return null;
 }
 
-function buildSimulationEndpointAttempts(origin, destination, reference) {
-  const origins = origin.candidateCoordinates;
-  const destinations = destination.candidateCoordinates;
-  const attempts = [{ origin: origins[0], destination: destinations[0] }];
-  if (!reference) {
-    destinations.slice(1, 4).forEach(point => attempts.push({ origin: origins[0], destination: point }));
-    origins.slice(1, 3).forEach(point => attempts.push({ origin: point, destination: destinations[0] }));
-    return attempts;
-  }
+function getSimulationOriginHeading(reference) {
+  const coordinates = reference?.coordinates || [];
+  if (coordinates.length < 2) return null;
+  const ahead = getSimulationReferenceOffsetPoint(coordinates, 8) || coordinates.at(-1);
+  const [offset] = toSimulationRouteMeters([ahead], coordinates[0]);
+  if (Math.hypot(offset.x, offset.y) < 1) return null;
+  return (Math.round(Math.atan2(offset.x, offset.y) * 180 / Math.PI) + 360) % 360;
+}
+
+function assessSimulationLegs(reference, requestStops, sections) {
+  const baseStops = requestStops.map((stop, index) => ({ stop, index }))
+    .filter(({ stop }) => !stop.isSimulationCorrection);
+  if (reference.legs?.length !== baseStops.length - 1) return [];
+
+  return reference.legs.flatMap((coordinates, index) => {
+    if (coordinates.length < 2) return [];
+    const from = baseStops[index];
+    const to = baseStops[index + 1];
+    const legSections = sections.slice(from.index, to.index);
+    const assessment = assessSimulationRoute({ coordinates }, {
+      distanceMeters: legSections.reduce((sum, section) => sum + section.distance, 0),
+      routeCoordinates: extractRouteCoordinatesFromSections(legSections),
+    }, true);
+    return [{
+      ...assessment,
+      coordinates,
+      fromIndex: from.index,
+      before: to.index,
+      canInsertGuide: to.index - from.index === 1,
+      reason: assessment.reason ? `${from.stop.name} → ${to.stop.name} · ${assessment.reason}` : "",
+    }];
+  });
+}
+
+function buildSimulationOriginalStopAttempts(originalStops, detourLegs) {
+  const arrivals = detourLegs.length ? detourLegs.map(leg => leg.before) : [originalStops.length - 1];
+  const departures = detourLegs.length ? detourLegs.map(leg => leg.fromIndex) : [0];
+  const combined = detourLegs.length ? [...arrivals, ...departures] : originalStops.map((_, index) => index);
+  return [arrivals, departures, combined].flatMap(indexes => {
+    const originalStopIndexes = [...new Set(indexes)].filter(index => originalStops[index]);
+    return originalStopIndexes.length ? [{ originalStopIndexes }] : [];
+  });
+}
+
+function buildSimulationGuideAttempts(candidate, legIssues, segmentLength) {
+  const available = 7 - segmentLength; // Kakao allows five waypoints plus the two endpoints.
+  if (available <= 0) return [];
+  const legs = legIssues.filter(issue => issue.canInsertGuide).slice(0, available);
+  return [0.33, 0.67].flatMap(fraction => {
+    const guides = legs.flatMap(({ coordinates, before }) => {
+      const meters = measureSimulationRoutePath(toSimulationRouteMeters(coordinates, coordinates[0]));
+      const point = meters >= 60 ? getSimulationReferenceOffsetPoint(coordinates, meters * fraction) : null;
+      return point ? [{ before, point }] : [];
+    });
+    return guides.length ? [{ ...candidate, guides }] : [];
+  });
+}
+
+function buildSimulationBoundaryGuideAttempts(segment, reference) {
+  if (!reference || segment.length >= 7) return [];
+  const attempts = [];
   const reverse = reference.coordinates.slice().reverse();
-  for (const meters of [25, 50]) {
-    if (meters >= reference.destinationLegMeters / 2) continue;
-    const point = getSimulationReferenceOffsetPoint(reverse, meters);
-    if (point) attempts.push({ origin: origins[0], destination: point, destinationOffsetMeters: meters });
+  const boundaries = [
+    { before: segment.length - 1, coordinates: reverse, legMeters: reference.destinationLegMeters, adjacent: segment.at(-2) },
+    { before: 1, coordinates: reference.coordinates, legMeters: reference.originLegMeters, adjacent: segment[1] },
+  ];
+  for (const boundary of boundaries) {
+    if (boundary.adjacent.isSimulationCorrection) continue;
+    for (const meters of [25, 50]) {
+      if (meters >= boundary.legMeters / 2) continue;
+      const point = getSimulationReferenceOffsetPoint(boundary.coordinates, meters);
+      if (point) attempts.push({ guides: [{ before: boundary.before, point }] });
+    }
   }
-  for (const meters of [25, 50]) {
-    if (meters >= reference.originLegMeters / 2) continue;
-    const point = getSimulationReferenceOffsetPoint(reference.coordinates, meters);
-    if (point) attempts.push({ origin: point, destination: destinations[0], originOffsetMeters: meters });
-  }
-  const originOffset = attempts.find(item => item.originOffsetMeters);
-  const destinationOffset = attempts.find(item => item.destinationOffsetMeters);
-  if (originOffset && destinationOffset) attempts.push({ ...destinationOffset, origin: originOffset.origin, originOffsetMeters: originOffset.originOffsetMeters });
   return attempts;
+}
+
+function getSimulationEndpointGap(coordinates, origin, destination, originName, destinationName) {
+  if (coordinates.length < 2) return "";
+  const endpointGaps = [
+    { coordinate: coordinates[0], requested: origin, name: originName, label: "출발점" },
+    { coordinate: coordinates.at(-1), requested: destination, name: destinationName, label: "도착점" },
+  ];
+  return endpointGaps.flatMap(({ coordinate, requested, name, label }) => {
+    const [offset] = toSimulationRouteMeters([coordinate], requested);
+    const gap = Math.hypot(offset.x, offset.y);
+    return gap > SIMULATION_MAX_ENDPOINT_GAP_METERS
+      ? [`${name} ${label}까지 카카오 경로가 약 ${Math.round(gap)}m 비어 있습니다.`]
+      : [];
+  }).join(" / ");
 }
 
 async function requestKakaoFutureDirections(segment, departureTime) {
@@ -519,32 +598,97 @@ async function requestKakaoFutureDirections(segment, departureTime) {
 }
 
 async function requestKakaoFutureDirectionsSafe(segment, departureTime, reference = null) {
+  const normal = await searchKakaoFutureSimulationRoute(segment, departureTime, reference);
+  if (!normal.endpointRoadEventCode) return normal;
+
+  let fallback;
+  try {
+    fallback = await searchKakaoFutureSimulationRoute(segment, departureTime, reference, true);
+  } catch {
+    return {
+      ...normal,
+      validation: { ...normal.validation, reason: `${normal.validation.reason} / 보조 예측 요청 실패` },
+    };
+  }
+
+  const attempts = normal.attempts + fallback.attempts;
+  if (!Number.isFinite(fallback.driveSeconds) || !Number.isFinite(fallback.distanceMeters)
+    || (fallback.routeCoordinates?.length || 0) < 2) {
+    return { ...normal, attempts };
+  }
+
+  const reason = `보조 예측 · 출발·도착점 주변 도로 통제 제외 (카카오 ${normal.endpointRoadEventCode})`;
+  return {
+    ...fallback,
+    attempts,
+    validation: {
+      ...fallback.validation,
+      status: "review",
+      roadEventCode: normal.endpointRoadEventCode,
+      reason: [reason, fallback.validation?.reason].filter(Boolean).join(" / "),
+    },
+  };
+}
+
+async function searchKakaoFutureSimulationRoute(segment, departureTime, reference, ignoreEndpointRoadEvents = false) {
   const origin = segment[0];
   const destination = segment[segment.length - 1];
-  const waypoints = segment.slice(1, -1);
   const formatLocationParam = (point) => `${Number(point.lng.toFixed(7))},${Number(point.lat.toFixed(7))}`;
-  const waypointsParam = waypoints.map(formatLocationParam).join("|");
-  let originParam = "";
-  let destinationParam = "";
+  const baseStops = segment.slice();
+  baseStops[0] = { ...origin, ...origin.candidateCoordinates?.[0] };
+  baseStops[baseStops.length - 1] = { ...destination, ...destination.candidateCoordinates?.[0] };
+  const originalStops = baseStops.map(stop => {
+    if (stop.isVirtual || stop.isSimulationCorrection || !Number.isFinite(stop.originalLat)
+      || !Number.isFinite(stop.originalLng) || Math.abs(stop.originalLat) > 90 || Math.abs(stop.originalLng) > 180) return null;
+    const original = { ...stop, lat: stop.originalLat, lng: stop.originalLng };
+    return formatLocationParam(stop) === formatLocationParam(original) ? null : original;
+  });
+  let originParam = formatLocationParam(baseStops[0]);
+  let destinationParam = formatLocationParam(baseStops.at(-1));
+  let waypointsParam = "";
+  let originHeadingDegrees = null;
   let firstRejectedReason = "";
+  let endpointGapReason = "";
   let unverifiedResult = null;
+  let bestDeviation = Infinity;
   let lastErrorText = "";
+  let endpointRoadEventCode = null;
   let attempts = 0;
+  let triedAutomaticGuide = false;
+  let triedOriginalStops = false;
   if (reference && !reference.coordinates.length) {
     return { validation: { status: "review", reason: "그린 경로에서 요청 구간의 기준 선형을 확인할 수 없습니다." } };
   }
 
-  const endpointAttempts = buildSimulationEndpointAttempts(origin, destination, reference);
+  const referenceHeading = getSimulationOriginHeading(reference);
+  const requestAttempts = [{}, ...buildSimulationBoundaryGuideAttempts(segment, reference)];
+  if (referenceHeading != null) requestAttempts.push({ omitHeading: true });
   const tried = new Set();
-  for (const candidate of endpointAttempts.slice(0, MAX_SIMULATION_ROUTE_ATTEMPTS)) {
-    originParam = formatLocationParam(candidate.origin);
-    destinationParam = formatLocationParam(candidate.destination);
-    const pair = `${originParam}|${destinationParam}`;
-    if (tried.has(pair)) continue;
-    tried.add(pair);
+  while (requestAttempts.length && attempts < MAX_SIMULATION_ROUTE_ATTEMPTS) {
+    const candidate = requestAttempts.shift();
+    const originalStopIndexes = candidate.originalStopIndexes || [];
+    const candidateStops = originalStopIndexes.length
+      ? baseStops.map((stop, index) => originalStopIndexes.includes(index) ? originalStops[index] : stop)
+      : baseStops;
+    const originCoordinate = candidateStops[0];
+    const destinationCoordinate = candidateStops.at(-1);
+    originParam = formatLocationParam(originCoordinate);
+    destinationParam = formatLocationParam(destinationCoordinate);
+    originHeadingDegrees = candidate.omitHeading ? null : referenceHeading;
+    const requestOrigin = originHeadingDegrees == null ? originParam : `${originParam},angle=${originHeadingDegrees}`;
+    const requestStops = candidate.guides
+      ? candidateStops.flatMap((stop, index) => [
+        ...candidate.guides.filter(guide => guide.before === index).map(({ point }) => ({ ...point, isSimulationCorrection: true })),
+        stop,
+      ])
+      : candidateStops;
+    waypointsParam = requestStops.slice(1, -1).map(formatLocationParam).join("|");
+    const requestKey = `${requestOrigin}|${destinationParam}|${waypointsParam}`;
+    if (tried.has(requestKey)) continue;
+    tried.add(requestKey);
     attempts += 1;
     const query = new URLSearchParams({
-      origin: originParam,
+      origin: requestOrigin,
       destination: destinationParam,
       departure_time: departureTime,
       priority: "RECOMMEND",
@@ -553,6 +697,7 @@ async function requestKakaoFutureDirectionsSafe(segment, departureTime, referenc
       summary: "false",
     });
     if (waypointsParam) query.set("waypoints", waypointsParam);
+    if (ignoreEndpointRoadEvents) query.set("roadevent", "1");
 
     const response = await fetch(`https://apis-navi.kakaomobility.com/v1/future/directions?${query.toString()}`, {
       headers: { Authorization: `KakaoAK ${KAKAO_MOBILITY_REST_API_KEY}` },
@@ -567,7 +712,10 @@ async function requestKakaoFutureDirectionsSafe(segment, departureTime, referenc
     }
     const route = (await response.json())?.routes?.[0];
     const sections = Array.isArray(route?.sections) ? route.sections : [];
-    if (route?.result_code !== 0 || sections.length !== segment.length - 1 || sections.some(section => (
+    if (route?.result_code === 105 || route?.result_code === 106) {
+      endpointRoadEventCode = route.result_code;
+    }
+    if (route?.result_code !== 0 || sections.length !== requestStops.length - 1 || sections.some(section => (
       !Number.isFinite(section?.duration) || section.duration < 0 || !Number.isFinite(section?.distance) || section.distance < 0
     ))) {
       lastErrorText = route?.result_msg || "경유지 사이의 경로를 모두 받지 못했습니다.";
@@ -577,25 +725,50 @@ async function requestKakaoFutureDirectionsSafe(segment, departureTime, referenc
       driveSeconds: sections.reduce((sum, section) => sum + section.duration, 0),
       distanceMeters: sections.reduce((sum, section) => sum + section.distance, 0),
       routeCoordinates: extractRouteCoordinatesFromSections(sections),
-      attempts, originParam, destinationParam, waypointsParam,
+      attempts, originParam, originHeadingDegrees, destinationParam, waypointsParam,
       sectionCount: sections.length,
     };
+    const endpointGap = getSimulationEndpointGap(
+      result.routeCoordinates, originCoordinate, destinationCoordinate, origin.name, destination.name
+    ) || (originalStopIndexes.length ? getSimulationEndpointGap(
+      result.routeCoordinates, baseStops[0], baseStops.at(-1), origin.name, destination.name
+    ) : "");
+    if (endpointGap) {
+      endpointGapReason ||= endpointGap;
+      continue;
+    }
     if (reference) {
-      const reason = result.routeCoordinates.length < 2 && result.distanceMeters > 0
-        ? "카카오 응답에 경로 좌표가 없습니다."
-        : validateSimulationRoute(reference, result);
+      const legs = assessSimulationLegs(reference, requestStops, sections);
+      const legIssues = legs.filter(leg => leg.reason);
+      const assessment = assessSimulationRoute(reference, result);
+      const reason = legIssues.map(issue => issue.reason).join(" / ") || assessment.reason;
+      const originalStopNames = originalStopIndexes.map(index => candidateStops[index].name);
       if (reason) {
         firstRejectedReason ||= reason;
-        // Keep the first usable prediction in case none of the retries pass validation.
-        if (result.distanceMeters > 0 && result.driveSeconds > 0) {
-          unverifiedResult ??= { ...result, validation: { status: "review", reason } };
+        const deviation = legs.length && legs.length === reference.legs.length
+          ? legs.reduce((sum, leg) => sum + leg.deviationMeters, 0)
+          : assessment.deviationMeters;
+        if (result.routeCoordinates.length >= 2 && result.distanceMeters > 0 && result.driveSeconds > 0
+          && deviation < bestDeviation) {
+          bestDeviation = deviation;
+          unverifiedResult = { ...result, validation: { status: "review", reason, originalStopNames } };
+        }
+        if (!candidate.guides && !triedAutomaticGuide && legIssues.length) {
+          const guideAttempts = buildSimulationGuideAttempts(candidate, legIssues, segment.length);
+          requestAttempts.unshift(...guideAttempts);
+          triedAutomaticGuide = guideAttempts.length > 0;
+        }
+        const detourLegs = legIssues.filter(leg => leg.hasDetour);
+        if (!candidate.guides && !triedOriginalStops && (assessment.hasDetour || detourLegs.length)) {
+          triedOriginalStops = true;
+          requestAttempts.unshift(...buildSimulationOriginalStopAttempts(originalStops, detourLegs));
         }
         continue;
       }
       result.validation = {
         status: "accepted",
-        originOffsetMeters: candidate.originOffsetMeters || 0,
-        destinationOffsetMeters: candidate.destinationOffsetMeters || 0,
+        automaticGuideCount: candidate.guides?.length || 0,
+        originalStopNames,
         rejectedReason: firstRejectedReason,
       };
     }
@@ -605,8 +778,9 @@ async function requestKakaoFutureDirectionsSafe(segment, departureTime, referenc
   if (unverifiedResult) return { ...unverifiedResult, attempts };
 
   return {
-    attempts, originParam, destinationParam, waypointsParam,
-    validation: { status: "review", reason: firstRejectedReason || lastErrorText || "그린 경로와 일치하는 결과를 찾을 수 없습니다." },
+    attempts, originParam, originHeadingDegrees, destinationParam, waypointsParam,
+    endpointRoadEventCode,
+    validation: { status: "review", reason: endpointGapReason || firstRejectedReason || lastErrorText || "그린 경로와 일치하는 결과를 찾을 수 없습니다." },
   };
 }
 
@@ -614,6 +788,7 @@ function buildSimulationChunkPayload(segment, segmentIndex, segmentResult) {
   return {
     chunkIndex: Number(segmentIndex || 1),
     originParam: segmentResult.originParam,
+    originHeadingDegrees: segmentResult.originHeadingDegrees ?? null,
     destinationParam: segmentResult.destinationParam,
     waypointsParam: segmentResult.waypointsParam || "",
     attempts: Number(segmentResult.attempts || 0),

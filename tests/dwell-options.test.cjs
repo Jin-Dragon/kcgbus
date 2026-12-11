@@ -19,7 +19,7 @@ function simulation(value, pathMode='drawn', weighted=false) {
     applyRouteSimulationCorrection:(_route,segment)=>segment,
   });
   const options=app.normalizeRouteTimeSimulationOptions({
-    pathMode,stopDwellSeconds:value,busDelayPercent:0,selectedDate:'2026-10-20',
+    pathMode,stopDwellSeconds:value,selectedDate:'2026-10-20',
     selectedRouteNames:['테스트'],startHour:10,endHour:10,
   });
   const prepared=app.buildRouteTimeSimulationSegments('테스트',{...options,pathMode:'drawn'});
@@ -34,8 +34,8 @@ function simulation(value, pathMode='drawn', weighted=false) {
 }
 
 for (const value of [undefined,null,'','   ']) {
-  test(`empty dwell option ${String(value)} keeps the 26-second default`, () => {
-    assert.equal(baseApp.normalizeRouteTimeSimulationOptions({stopDwellSeconds:value}).stopDwellSeconds,26);
+  test(`empty dwell option ${String(value)} keeps the 15-second default`, () => {
+    assert.equal(baseApp.normalizeRouteTimeSimulationOptions({stopDwellSeconds:value}).stopDwellSeconds,15);
   });
 }
 
@@ -55,7 +55,7 @@ for (const mode of ['drawn','kakao']) {
   for (const value of ['',0,30,12.5]) {
     test(`${mode}: dwell ${String(value)} reaches totals, stop timeline, logs and export`, () => {
       const {app,report,row}=simulation(value,mode);
-      const base=value===''?26:Number(value);
+      const base=value===''?15:Number(value);
       const expected=Math.round(base)*3;
       assert.equal(report.options.stopDwellSeconds,base);
       assert.equal(row.researchProfile.baseDwellSeconds,base);
@@ -94,11 +94,15 @@ test('changing the base dwell time retains passenger weights and terminal exclus
   assert.equal(simulation(0,'drawn',true).row.dwellSecondsTotal,0);
 });
 
-function submitSettings(dwell) {
+function submitSettings(dwell, busDelay) {
   const html=baseApp.buildRouteTimeSimulationSettingsWindowHtml('original','기존 노선',[],baseApp.normalizeRouteTimeSimulationOptions());
   const script=[...html.matchAll(/<script>([\s\S]*?)<\/script>/g)][0][1];
   const listeners={};
-  const values={stopDwellSeconds:dwell,busDelayPercent:'0',pathMode:'drawn',selectedDate:'2026-10-20',startHour:'10',endHour:'10',intervalMinutes:'60'};
+  const values={
+    stopDwellSeconds:dwell??html.match(/name="stopDwellSeconds"[^>]*value="([^"]*)"/)[1],
+    busDelayPercent:busDelay??html.match(/name="busDelayPercent"[^>]*value="([^"]*)"/)[1],
+    pathMode:'drawn',selectedDate:'2026-10-20',startHour:'10',endHour:'10',intervalMinutes:'60',
+  };
   let submitted;
   const element=()=>({innerHTML:'',appendChild(){},addEventListener(){}});
   const form={addEventListener:(name,callback)=>listeners[name]=callback};
@@ -116,10 +120,18 @@ function submitSettings(dwell) {
 test('settings form submits blank separately from zero and custom seconds', () => {
   for (const value of ['', '0', '30.5']) {
     const {html,submitted}=submitSettings(value);
-    assert.equal(baseApp.normalizeRouteTimeSimulationOptions(submitted).stopDwellSeconds,value===''?26:Number(value));
+    assert.equal(baseApp.normalizeRouteTimeSimulationOptions(submitted).stopDwellSeconds,value===''?15:Number(value));
     assert.equal(submitted.busDelayPercent,0);
-    assert.match(html,/name="stopDwellSeconds"[^>]*value=""[^>]*placeholder="미입력 시 기본값 26초"/);
+    assert.match(html,/name="stopDwellSeconds"[^>]*value="15"[^>]*placeholder="미입력 시 기본값 15초"/);
   }
+});
+
+test('settings open and submit with zero bus delay and 15 seconds of dwell', () => {
+  const {submitted}=submitSettings();
+  assert.equal(submitted.busDelayPercent,0);
+  assert.equal(submitted.stopDwellSeconds,'15');
+  assert.equal(submitSettings('', '').submitted.busDelayPercent,0);
+  assert.equal(submitSettings('20', '7.5').submitted.busDelayPercent,7.5);
 });
 
 test('new simulation settings always submit Kakao, even with a stale path mode', () => {
